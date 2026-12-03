@@ -3989,7 +3989,18 @@ Postgres、Redis。install.sh 与 deploy.sh 收尾时调用。"
   - 产物目录 `omnidesk-offline-<channel>-v<version>/`（stable 渠道无 channel 前缀）与同名 `.tar.gz`
   - 产物内 `BUILD-MANIFEST.json`（含 `version`、`channel`、`build_time`、`git_commit`）
 
-- [ ] **Step 1: 写失败测试**
+> **实施纠正（2026-12-03 实际实现时修正的 6 处计划缺陷）：**
+>
+> 1. **`--dry-run` 只解析不实现** —— 计划在参数表里收下 `--dry-run` 却从不使用；阶段 1 照常 `rm -rf` + `mkdir -p`，阶段 3 照常跑 `npm ci`，与计划自己的测试 #2（干跑必须打印 6 个阶段标题）、#3（干跑不得产出任何文件）直接冲突。**修正**：6 个阶段各自拆成 `stage_NN_*` 函数，每个函数体内先判 `DRY_RUN` 走「只打印 `[DRY-RUN]` 动作」分支；干跑路径全程不 mkdir、不 copy、不跑 npm/pip。
+> 2. **拷贝整个 Python 前缀不可重定位** —— 计划 `cp -a "$PY_PREFIX" runtime/python`：在 conda 环境下会把整个 conda env（含写死的绝对路径）拷进包，目标机不可用。**修正**：改用 `python3 -m venv --copies runtime/python` 生成便携 venv，再用它的 pip 建 wheelhouse。
+> 3. **拷贝 Node 前缀可能拷走整个 `/usr`** —— 计划 `NODE_PREFIX="$(dirname "$NODE_BIN")/.."`：node 装在 `/usr/bin/node` 时前缀就是 `/usr`，`cp -a /usr` 不可接受。**修正**：只收 `bin / lib / include / share` 四个子目录。
+> 4. **npm ci 跑了两次** —— 计划阶段 3 跑一次 `npm ci`、阶段 4 又跑一次 `npm ci --cache` 来「预热缓存」，等于装两遍。**修正**：合并成阶段 3 的单次 `npm ci --cache <bundle>/runtime/npm-cache`，既装依赖又填充目标机要用的离线缓存；阶段 4 改为校验 `runtime/npm-cache` 存在。
+> 5. **`node_modules` 未排除** —— 计划原样 `cp -a omni_desk_frontend/.`，会把构建机的 `node_modules` 打进包（体积巨大，且目标机要重装）。**修正**：复制后立即 `rm -rf app/frontend/node_modules`。
+> 6. **后端开发期产物未排除** —— 计划只排了 `__pycache__` / `.pytest_cache` / `db.sqlite3`，漏掉 `htmlcov/`（约数十 MB）与 `coverage.xml`。**修正**：一并剔除 `__pycache__` / `.pytest_cache` / `.mypy_cache` / `htmlcov` / `coverage.xml` / `db.sqlite3`。
+>
+> 额外补充：`--skip-frontend-build` 在计划里是「有 build 就复用，没有就静默重建」，与「跳过」的语义矛盾。**修正**：显式传该参数但 `omni_desk_frontend/build` 不存在时报错退出，不再静默重建。`--dry-run` 也补进了 `usage` 文本。测试另补 2 项断言（stable 包名无 channel 前缀 / rc 包名带 channel 前缀），共 11 项。
+
+- [x] **Step 1: 写失败测试**
 
 创建 `deployment/native/tests/test_build_bundle.sh`：
 
@@ -4000,7 +4011,6 @@ set -uo pipefail
 
 TEST_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 NATIVE_DIR="$(cd "$TEST_DIR/.." && pwd)"
-REPO_ROOT="$(cd "$NATIVE_DIR/../.." && pwd)"
 
 source "$NATIVE_DIR/test_helpers.sh"
 
@@ -4032,10 +4042,18 @@ fi
 assert_fails "build: 非法渠道被拒绝" \
     bash "$NATIVE_DIR/build_native_bundle.sh" --dry-run --channel bogus --output-dir "$SANDBOX/dist"
 
+# 5. stable 渠道产物名不带 channel 前缀
+assert_contains "$out" "/omnidesk-offline-v" "build: stable 渠道包名无 channel 前缀"
+
+# 6. 非 stable 渠道产物名带 channel 前缀
+out_rc="$(bash "$NATIVE_DIR/build_native_bundle.sh" --dry-run --channel rc \
+          --output-dir "$SANDBOX/dist" 2>&1)"
+assert_contains "$out_rc" "/omnidesk-offline-rc-v" "build: rc 渠道包名带 channel 前缀"
+
 print_test_summary
 ```
 
-- [ ] **Step 2: 运行测试确认失败**
+- [x] **Step 2: 运行测试确认失败**
 
 ```bash
 bash deployment/native/tests/test_build_bundle.sh
@@ -4043,7 +4061,7 @@ bash deployment/native/tests/test_build_bundle.sh
 
 Expected: 失败 —— 脚本不存在。
 
-- [ ] **Step 3: 实现 build_native_bundle.sh**
+- [x] **Step 3: 实现 build_native_bundle.sh**
 
 创建 `deployment/native/build_native_bundle.sh`：
 
@@ -4053,11 +4071,12 @@ Expected: 失败 —— 脚本不存在。
 #
 # 用法:
 #   bash build_native_bundle.sh [--channel stable|alpha|beta|rc] [--output-dir <目录>]
-#                                [--version <版本>] [--skip-frontend-build]
+#                                [--version <版本>] [--skip-frontend-build] [--dry-run]
 #
 # 产物:
 #   <output-dir>/omnidesk-offline-<channel>-v<version>/   (stable 渠道无 channel 前缀)
 #   <output-dir>/omnidesk-offline-<channel>-v<version>.tar.gz
+#   <output-dir>/omnidesk-offline-<channel>-v<version>.tar.gz.sha256
 #
 # 关键点:前端 build/ 产物在打包机生成,目标机不需要跑 npm run build。
 
@@ -4080,28 +4099,35 @@ usage() {
   --output-dir <目录>    输出目录(默认 <repo>/dist)
   --version <版本>       版本号(默认读 deployment/docker/VERSION)
   --skip-frontend-build  跳过前端构建(复用已有 build/)
+  --dry-run              只打印各阶段将要执行的动作,不产出任何文件
 USAGE
 }
 
 while [ $# -gt 0 ]; do
     case "$1" in
-        --channel)               CHANNEL="$2"; shift 2 ;;
-        --output-dir)            OUTPUT_DIR="$2"; shift 2 ;;
-        --version)               VERSION="$2"; shift 2 ;;
-        --skip-frontend-build)   SKIP_FRONTEND_BUILD=1; shift ;;
-        --dry-run)               DRY_RUN=1; shift ;;
-        -h|--help)               usage; exit 0 ;;
-        *) echo "[ERROR] 未知参数: $1" >&2; usage >&2; exit 1 ;;
+        --channel)             CHANNEL="${2:-}"; shift 2 ;;
+        --output-dir)          OUTPUT_DIR="${2:-}"; shift 2 ;;
+        --version)             VERSION="${2:-}"; shift 2 ;;
+        --skip-frontend-build) SKIP_FRONTEND_BUILD=1; shift ;;
+        --dry-run)             DRY_RUN=1; shift ;;
+        -h|--help)             usage; exit 0 ;;
+        *) printf '[ERROR] 未知参数: %s\n' "$1" >&2; usage >&2; exit 1 ;;
     esac
 done
 
 case "$CHANNEL" in
     stable|alpha|beta|rc) ;;
-    *) echo "[ERROR] 非法渠道: $CHANNEL(可选 stable/alpha/beta/rc)" >&2; exit 1 ;;
+    *) printf '[ERROR] 非法渠道: %s(可选 stable/alpha/beta/rc)\n' "$CHANNEL" >&2; exit 1 ;;
 esac
 
-[ -n "$VERSION" ] || VERSION="$(tr -d '[:space:]' < "$REPO_ROOT/deployment/docker/VERSION")"
-[ -n "$VERSION" ] || { echo "[ERROR] 无法确定版本号" >&2; exit 1; }
+[ -n "$OUTPUT_DIR" ] || { printf '[ERROR] --output-dir 不能为空\n' >&2; exit 1; }
+
+if [ -z "$VERSION" ]; then
+    VERSION_FILE="$REPO_ROOT/deployment/docker/VERSION"
+    [ -f "$VERSION_FILE" ] || { printf '[ERROR] 找不到版本文件: %s\n' "$VERSION_FILE" >&2; exit 1; }
+    VERSION="$(tr -d '[:space:]' < "$VERSION_FILE")"
+fi
+[ -n "$VERSION" ] || { printf '[ERROR] 无法确定版本号\n' >&2; exit 1; }
 
 if [ "$CHANNEL" = "stable" ]; then
     PKG_NAME="omnidesk-offline-v${VERSION}"
@@ -4110,93 +4136,163 @@ else
 fi
 
 STAGE_INDEX=0
+STAGE_TOTAL=6
+
 stage() {
     STAGE_INDEX=$((STAGE_INDEX + 1))
-    printf '\n[STAGE %d/6] %s\n' "$STAGE_INDEX" "$1"
+    printf '\n[STAGE %d/%d] %s\n' "$STAGE_INDEX" "$STAGE_TOTAL" "$1"
 }
 
-log() { printf '[INFO] %s\n' "$*"; }
-die() { printf '[ERROR] %s\n' "$*" >&2; exit 1; }
+log()  { printf '[INFO] %s\n' "$*"; }
+die()  { printf '[ERROR] %s\n' "$*" >&2; exit 1; }
+plan() { printf '    [DRY-RUN] %s\n' "$*"; }
 
-STAGE_TOTAL=6
 BUNDLE_DIR="$OUTPUT_DIR/$PKG_NAME"
 
 # ─── 1. 准备构建目录 ─────────────────────────────────────
-stage "准备构建目录"
-rm -rf "$BUNDLE_DIR"
-mkdir -p "$BUNDLE_DIR"/{app,systemd,nginx,env,compose,runtime}
-log "构建目录: $BUNDLE_DIR"
+stage_01_prepare() {
+    stage "准备构建目录"
+    if [ "$DRY_RUN" -eq 1 ]; then
+        plan "构建目录: $BUNDLE_DIR"
+        plan "创建子目录: app systemd nginx env compose runtime scripts"
+        return 0
+    fi
+    rm -rf "$BUNDLE_DIR"
+    mkdir -p "$BUNDLE_DIR"/{app,systemd,nginx,env,compose,runtime,scripts}
+    log "构建目录: $BUNDLE_DIR"
+}
 
 # ─── 2. 收集后端源码 ─────────────────────────────────────
-stage "收集后端源码"
-mkdir -p "$BUNDLE_DIR/app/backend"
-cp -a "$REPO_ROOT/omni_desk_backend/." "$BUNDLE_DIR/app/backend/"
-# 排除开发期缓存与本地配置
-find "$BUNDLE_DIR/app/backend" -type d -name '__pycache__' -prune -exec rm -rf {} + 2>/dev/null || true
-find "$BUNDLE_DIR/app/backend" -type d -name '.pytest_cache' -prune -exec rm -rf {} + 2>/dev/null || true
-rm -f "$BUNDLE_DIR/app/backend/db.sqlite3"
-cp -a "$REPO_ROOT/deployment/docker/VERSION" "$BUNDLE_DIR/app/VERSION"
-[ -f "$REPO_ROOT/deployment/docker/CHANGELOG.md" ] \
-    && cp -a "$REPO_ROOT/deployment/docker/CHANGELOG.md" "$BUNDLE_DIR/app/CHANGELOG.md"
-log "后端源码已收集"
+stage_02_backend() {
+    stage "收集后端源码"
+    if [ "$DRY_RUN" -eq 1 ]; then
+        plan "复制 $REPO_ROOT/omni_desk_backend → $BUNDLE_DIR/app/backend"
+        plan "复制 deployment/docker/VERSION → $BUNDLE_DIR/app/VERSION"
+        plan "复制 deployment/docker/CHANGELOG.md → $BUNDLE_DIR/app/CHANGELOG.md"
+        return 0
+    fi
+    mkdir -p "$BUNDLE_DIR/app/backend"
+    cp -a "$REPO_ROOT/omni_desk_backend/." "$BUNDLE_DIR/app/backend/"
+    # 剔除开发期产物与本地配置
+    for junk in __pycache__ .pytest_cache .mypy_cache htmlcov; do
+        find "$BUNDLE_DIR/app/backend" -type d -name "$junk" -prune -exec rm -rf {} + 2>/dev/null || true
+    done
+    rm -f "$BUNDLE_DIR/app/backend/db.sqlite3" \
+          "$BUNDLE_DIR/app/backend/coverage.xml"
+    cp -a "$REPO_ROOT/deployment/docker/VERSION" "$BUNDLE_DIR/app/VERSION"
+    if [ -f "$REPO_ROOT/deployment/docker/CHANGELOG.md" ]; then
+        cp -a "$REPO_ROOT/deployment/docker/CHANGELOG.md" "$BUNDLE_DIR/app/CHANGELOG.md"
+    fi
+    log "后端源码已收集"
+}
 
 # ─── 3. 构建前端 ─────────────────────────────────────────
-stage "构建前端"
-mkdir -p "$BUNDLE_DIR/app/frontend"
-if [ "$SKIP_FRONTEND_BUILD" -eq 1 ] && [ -d "$REPO_ROOT/omni_desk_frontend/build" ]; then
+stage_03_frontend() {
+    stage "构建前端"
+    if [ "$DRY_RUN" -eq 1 ]; then
+        if [ "$SKIP_FRONTEND_BUILD" -eq 1 ]; then
+            plan "复用已有 omni_desk_frontend/build 产物"
+        else
+            plan "复制 omni_desk_frontend → $BUNDLE_DIR/app/frontend"
+            plan "npm ci --cache $BUNDLE_DIR/runtime/npm-cache"
+            plan "npm run build"
+        fi
+        return 0
+    fi
+    mkdir -p "$BUNDLE_DIR/app/frontend"
     cp -a "$REPO_ROOT/omni_desk_frontend/." "$BUNDLE_DIR/app/frontend/"
-    log "复用已有前端 build 产物"
-else
-    cp -a "$REPO_ROOT/omni_desk_frontend/." "$BUNDLE_DIR/app/frontend/"
-    rm -rf "$BUNDLE_DIR/app/frontend/build"
-    log "执行 npm ci"
-    ( cd "$BUNDLE_DIR/app/frontend" && npm ci --no-audit --no-fund )
-    log "执行 npm run build"
-    ( cd "$BUNDLE_DIR/app/frontend" && npm run build )
-fi
-[ -d "$BUNDLE_DIR/app/frontend/build" ] || die "前端构建产物缺失: app/frontend/build"
-log "前端已构建"
+    # node_modules 由目标机离线重装,不入包
+    rm -rf "$BUNDLE_DIR/app/frontend/node_modules"
+
+    if [ "$SKIP_FRONTEND_BUILD" -eq 1 ]; then
+        if [ ! -d "$BUNDLE_DIR/app/frontend/build" ]; then
+            die "--skip-frontend-build 要求已存在 omni_desk_frontend/build 产物"
+        fi
+        log "复用已有前端 build 产物"
+    else
+        rm -rf "$BUNDLE_DIR/app/frontend/build"
+        log "执行 npm ci(同时预热离线缓存)"
+        ( cd "$BUNDLE_DIR/app/frontend" \
+          && npm ci --no-audit --no-fund --cache "$BUNDLE_DIR/runtime/npm-cache" )
+        log "执行 npm run build"
+        ( cd "$BUNDLE_DIR/app/frontend" && npm run build )
+    fi
+    [ -d "$BUNDLE_DIR/app/frontend/build" ] || die "前端构建产物缺失: app/frontend/build"
+    log "前端已构建"
+}
 
 # ─── 4. 收集运行时 ───────────────────────────────────────
-stage "收集运行时"
-PY_PREFIX="$(python3 -c 'import sys; print(sys.prefix)')"
-[ -d "$PY_PREFIX" ] || die "找不到当前 Python 前缀: $PY_PREFIX"
-log "复制 Python: $PY_PREFIX"
-cp -a "$PY_PREFIX" "$BUNDLE_DIR/runtime/python"
+stage_04_runtime() {
+    stage "收集运行时"
+    if [ "$DRY_RUN" -eq 1 ]; then
+        plan "构建便携 venv: $BUNDLE_DIR/runtime/python"
+        plan "构建 wheelhouse: $BUNDLE_DIR/runtime/wheelhouse"
+        plan "收集 Node 运行时: $BUNDLE_DIR/runtime/node"
+        return 0
+    fi
+    # 便携 Python:用 venv --copies 而非拷贝整个解释器前缀,
+    # 拷贝 conda /usr 前缀在目标机不可重定位。
+    log "构建便携 Python venv"
+    python3 -m venv --copies "$BUNDLE_DIR/runtime/python"
+    PY_BIN="$BUNDLE_DIR/runtime/python/bin/python3"
+    [ -x "$PY_BIN" ] || die "便携 Python 不可执行: $PY_BIN"
 
-NODE_BIN="$(command -v node || true)"
-[ -n "$NODE_BIN" ] || die "找不到 node(需要 Node 20)"
-NODE_PREFIX="$(cd "$(dirname "$NODE_BIN")/.." && pwd)"
-log "复制 Node: $NODE_PREFIX"
-cp -a "$NODE_PREFIX" "$BUNDLE_DIR/runtime/node"
+    log "构建 wheelhouse"
+    mkdir -p "$BUNDLE_DIR/runtime/wheelhouse"
+    ( cd "$BUNDLE_DIR/app/backend" \
+      && "$PY_BIN" -m pip wheel --wheel-dir "$BUNDLE_DIR/runtime/wheelhouse" \
+            -r requirements-prod.txt )
 
-log "构建 wheelhouse"
-mkdir -p "$BUNDLE_DIR/runtime/wheelhouse"
-( cd "$BUNDLE_DIR/app/backend" \
-  && python3 -m pip wheel --wheel-dir "$BUNDLE_DIR/runtime/wheelhouse" \
-        -r requirements-prod.txt )
+    # Node:只收 bin / lib / include / share,避免把整个 /usr 拷进包里
+    NODE_BIN="$(command -v node || true)"
+    [ -n "$NODE_BIN" ] || die "找不到 node(需要 Node 20)"
+    NODE_PREFIX="$(cd "$(dirname "$NODE_BIN")/.." && pwd)"
+    log "收集 Node: $NODE_PREFIX"
+    mkdir -p "$BUNDLE_DIR/runtime/node"
+    for d in bin lib include share; do
+        if [ -d "$NODE_PREFIX/$d" ]; then
+            cp -a "$NODE_PREFIX/$d" "$BUNDLE_DIR/runtime/node/"
+        fi
+    done
+    [ -x "$BUNDLE_DIR/runtime/node/bin/node" ] \
+        || die "Node 运行时收集失败: 缺少 runtime/node/bin/node"
 
-log "预热 npm 缓存(供目标机 npm ci --offline 使用)"
-( cd "$BUNDLE_DIR/app/frontend" \
-  && npm ci --no-audit --no-fund --cache "$BUNDLE_DIR/runtime/npm-cache" )
-log "运行时收集完成"
+    if [ ! -d "$BUNDLE_DIR/runtime/npm-cache" ]; then
+        die "npm 离线缓存缺失: runtime/npm-cache(前端构建阶段未预热?)"
+    fi
+    log "运行时收集完成"
+}
 
 # ─── 5. 组装配置 ─────────────────────────────────────────
-stage "组装配置"
-cp -a "$SCRIPT_DIR/systemd/." "$BUNDLE_DIR/systemd/"
-cp -a "$SCRIPT_DIR/nginx/." "$BUNDLE_DIR/nginx/"
-cp -a "$SCRIPT_DIR/env/native.env.template" "$BUNDLE_DIR/env/"
-cp -a "$SCRIPT_DIR/compose/docker-compose.middleware.yml" "$BUNDLE_DIR/compose/"
-cp -a "$SCRIPT_DIR/scripts/." "$BUNDLE_DIR/scripts/"
-log "配置与脚本已组装"
+stage_05_config() {
+    stage "组装配置"
+    if [ "$DRY_RUN" -eq 1 ]; then
+        plan "复制 systemd / nginx / env / compose / scripts 到构建目录"
+        return 0
+    fi
+    cp -a "$SCRIPT_DIR/systemd/." "$BUNDLE_DIR/systemd/"
+    cp -a "$SCRIPT_DIR/nginx/." "$BUNDLE_DIR/nginx/"
+    cp -a "$SCRIPT_DIR/env/native.env.template" "$BUNDLE_DIR/env/"
+    cp -a "$SCRIPT_DIR/compose/docker-compose.middleware.yml" "$BUNDLE_DIR/compose/"
+    cp -a "$SCRIPT_DIR/scripts/." "$BUNDLE_DIR/scripts/"
+    chmod +x "$BUNDLE_DIR/scripts/"*.sh
+    log "配置与脚本已组装"
+}
 
 # ─── 6. 打包与清单 ───────────────────────────────────────
-stage "打包与清单"
-GIT_COMMIT="$(git -C "$REPO_ROOT" rev-parse HEAD 2>/dev/null || echo unknown)"
-BUILD_TIME="$(date -u +'%Y-%m-%dT%H:%M:%SZ')"
-TOTAL_SIZE="$(du -sb "$BUNDLE_DIR" | awk '{print $1}')"
+stage_06_package() {
+    stage "打包与清单"
+    if [ "$DRY_RUN" -eq 1 ]; then
+        plan "生成 BUILD-MANIFEST.json"
+        plan "打包: $OUTPUT_DIR/$PKG_NAME.tar.gz"
+        plan "校验: $OUTPUT_DIR/$PKG_NAME.tar.gz.sha256"
+        return 0
+    fi
+    GIT_COMMIT="$(git -C "$REPO_ROOT" rev-parse HEAD 2>/dev/null || echo unknown)"
+    BUILD_TIME="$(date -u +'%Y-%m-%dT%H:%M:%SZ')"
+    TOTAL_SIZE="$(du -sb "$BUNDLE_DIR" | awk '{print $1}')"
 
-cat > "$BUNDLE_DIR/BUILD-MANIFEST.json" <<EOF
+    cat > "$BUNDLE_DIR/BUILD-MANIFEST.json" <<EOF
 {
   "product": "OmniDesk",
   "deployment": "native",
@@ -4209,16 +4305,24 @@ cat > "$BUNDLE_DIR/BUILD-MANIFEST.json" <<EOF
 }
 EOF
 
-( cd "$OUTPUT_DIR" && tar -czf "$PKG_NAME.tar.gz" "$PKG_NAME" )
-( cd "$OUTPUT_DIR" && sha256sum "$PKG_NAME.tar.gz" > "$PKG_NAME.tar.gz.sha256" )
+    ( cd "$OUTPUT_DIR" && tar -czf "$PKG_NAME.tar.gz" "$PKG_NAME" )
+    ( cd "$OUTPUT_DIR" && sha256sum "$PKG_NAME.tar.gz" > "$PKG_NAME.tar.gz.sha256" )
 
-log "离线包已生成:"
-log "  目录: $BUNDLE_DIR"
-log "  压缩: $OUTPUT_DIR/$PKG_NAME.tar.gz"
-log "  校验: $OUTPUT_DIR/$PKG_NAME.tar.gz.sha256"
+    log "离线包已生成:"
+    log "  目录: $BUNDLE_DIR"
+    log "  压缩: $OUTPUT_DIR/$PKG_NAME.tar.gz"
+    log "  校验: $OUTPUT_DIR/$PKG_NAME.tar.gz.sha256"
+}
+
+stage_01_prepare
+stage_02_backend
+stage_03_frontend
+stage_04_runtime
+stage_05_config
+stage_06_package
 ```
 
-- [ ] **Step 4: 运行测试确认通过**
+- [x] **Step 4: 运行测试确认通过**
 
 ```bash
 bash deployment/native/tests/test_build_bundle.sh
@@ -4226,7 +4330,7 @@ bash deployment/native/tests/test_build_bundle.sh
 
 Expected: `✅ 全部通过 (N 项断言)`。
 
-- [ ] **Step 5: 提交**
+- [x] **Step 5: 提交**
 
 ```bash
 chmod +x deployment/native/build_native_bundle.sh
