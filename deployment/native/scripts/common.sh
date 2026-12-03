@@ -94,3 +94,16 @@ services_active() {
 restart_services() {
     systemctl restart $OMNIDESK_SERVICES
 }
+
+# ─── env 单键读取 ───────────────────────────────────────────
+# env_get <key> —— 从已渲染的 systemd env 里取单个值。
+# 不 source 整个 env 文件:值里含空格/引号时 source 会被误解析。
+env_get() {
+    local file key
+    file="$(omnidesk_path env)"
+    key="$1"
+    if [ ! -f "$file" ]; then
+        return 0
+    fi
+    grep -m1 "^${key}=" "$file" 2>/dev/null | cut -d= -f2- || true
+}

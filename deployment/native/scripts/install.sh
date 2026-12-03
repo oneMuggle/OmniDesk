@@ -82,14 +82,6 @@ run_fs() {
     "$@"
 }
 
-# env_get <key> —— 从已渲染的 systemd env 里取单个值(不 source,避免值含空格被误解析)
-env_get() {
-    local file
-    file="$(omnidesk_path env)"
-    [ -f "$file" ] || return 0
-    grep -m1 "^${1}=" "$file" 2>/dev/null | cut -d= -f2- || true
-}
-
 compose_cmd() {
     docker compose \
         -f "$OMNIDESK_ROOT/compose/docker-compose.middleware.yml" \
