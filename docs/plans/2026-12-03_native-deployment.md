@@ -1301,7 +1301,7 @@ compose 侧只放中间件需要的变量,避免 SECRET_KEY 泄漏给容器。"
 
 **注意：** `doctor.sh` **不使用 `set -e`** —— 单项检查失败必须继续跑完其余检查，才能一次性把所有问题报给用户。
 
-- [ ] **Step 1: 写失败测试**
+- [x] **Step 1: 写失败测试**
 
 创建 `deployment/native/tests/test_doctor.sh`：
 
@@ -1374,7 +1374,7 @@ assert_ok "doctor: --json stdout 是合法 JSON" \
 print_test_summary
 ```
 
-- [ ] **Step 2: 运行测试确认失败**
+- [x] **Step 2: 运行测试确认失败**
 
 ```bash
 bash deployment/native/tests/test_doctor.sh
@@ -1382,7 +1382,7 @@ bash deployment/native/tests/test_doctor.sh
 
 Expected: 失败 —— `doctor: 生成 JSON 报告` FAIL（`doctor.sh` 不存在）。
 
-- [ ] **Step 3: 实现 doctor.sh**
+- [x] **Step 3: 实现 doctor.sh**
 
 创建 `deployment/native/scripts/doctor.sh`：
 
@@ -1650,7 +1650,7 @@ fi
 exit 0
 ```
 
-- [ ] **Step 4: 运行测试确认通过**
+- [x] **Step 4: 运行测试确认通过**
 
 ```bash
 bash deployment/native/tests/test_doctor.sh
@@ -1658,7 +1658,7 @@ bash deployment/native/tests/test_doctor.sh
 
 Expected: `✅ 全部通过 (N 项断言)`，退出码 0。
 
-- [ ] **Step 5: 提交**
+- [x] **Step 5: 提交**
 
 ```bash
 chmod +x deployment/native/scripts/doctor.sh
