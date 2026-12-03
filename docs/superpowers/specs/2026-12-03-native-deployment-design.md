@@ -119,10 +119,12 @@ MEDIA_ROOT = os.environ.get("OMNIDESK_MEDIA_ROOT", os.path.join(BASE_DIR, "media
 ┌─────────────────────────────────────────────────────────┐
 │ Docker (仅中间件)  docker compose -f compose/docker-compose.middleware.yml│
 │    db (postgres:14-alpine)      redis (redis:7-alpine)   │
-│    ragflow + ragflow-mysql      paperless + paperless-db │
-│    端口: PG 5432 → 宿主 5432, Redis 6379 → 宿主 6379    │
+│    ragflow + ragflow-mysql                                  │
+│    端口: PG 5432 → 宿主 5432, Redis 6379 → 宿主 6379      │
 └─────────────────────────────────────────────────────────┘
 ```
+
+> **paperless 不进 compose**：现有生产链路（`docker-compose.prod.yml` / `docker-compose.offline.yml`）都不含 paperless 服务，`PAPERLESS_URL` 指向运维方自建的外部实例。原生链路沿用此约定 —— paperless 是**可选外部服务**，不参与 `doctor.sh` 的必检项。
 
 **为什么中间件留 Docker**：RAGFlow（`infiniflow/ragflow:v0.16.0`）依赖特定 MySQL / ES / MinIO 组合，原生化成本极高且无收益；paperless 同理。把 Docker 限制在"难原生化的重服务"，应用层完全裸奔。
 
@@ -231,7 +233,7 @@ systemd 的 `EnvironmentFile` **不支持 `${}` 展开**，compose 支持。两�
 | `CELERY_BROKER_URL` | `redis://:${REDIS_PASSWORD}@redis:6379/0` | `redis://:${REDIS_PASSWORD}@127.0.0.1:6379/0` |
 | `CACHE_REDIS_URL` | `redis://:${REDIS_PASSWORD}@redis:6379/1` | `redis://:${REDIS_PASSWORD}@127.0.0.1:6379/1` |
 | `RAGFLOW_API_ENDPOINT` | `http://ragflow:80` | `http://127.0.0.1:<映射端口>` |
-| `PAPERLESS_URL` | `http://paperless:8000` | `http://127.0.0.1:<映射端口>` |
+| `PAPERLESS_URL` | `http://paperless:8000` | 运维方自建的外部实例地址（不变） |
 | `DJANGO_SETTINGS_MODULE` | entrypoint 导出 | 写进 `omnidesk.env` |
 | `OMNIDESK_MEDIA_ROOT` | 不设置（默认 `BASE_DIR/media`） | `/opt/omnidesk/shared/media` |
 | `COMPOSE_PROJECT_NAME` | `omnidesk-${CHANNEL}` | 保留（中间件 compose 仍需要） |
@@ -247,7 +249,7 @@ systemd 的 `EnvironmentFile` **不支持 `${}` 展开**，compose 支持。两�
 | redis | 6379 | 6379 | Celery broker + Django cache |
 | ragflow | 80 | 9380 | `RAGFLOW_API_ENDPOINT` |
 | ragflow-mysql | 3306 | 不暴露 | 内部 |
-| paperless | 8000 | 8010 | `PAPERLESS_URL` |
+| paperless（可选外部服务） | — | 由运维方指定 | `PAPERLESS_URL` |
 
 ## 6. 进程管理（systemd）
 
