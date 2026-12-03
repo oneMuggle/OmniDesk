@@ -1,0 +1,21 @@
+[Unit]
+Description=OmniDesk Backend (gunicorn)
+After=network-online.target docker.service
+Wants=network-online.target
+Requires=docker.service
+
+[Service]
+Type=simple
+User=omnidesk
+Group=omnidesk
+WorkingDirectory=@OMNIDESK_ROOT@/current/backend
+EnvironmentFile=@OMNIDESK_ROOT@/shared/env/omnidesk.env
+ExecStart=@OMNIDESK_ROOT@/shared/venv/bin/gunicorn omni_desk_backend.wsgi:application --bind 127.0.0.1:8000 --workers 3 --timeout 120
+Restart=always
+RestartSec=5
+KillSignal=SIGTERM
+TimeoutStopSec=30
+UMask=0027
+
+[Install]
+WantedBy=multi-user.target

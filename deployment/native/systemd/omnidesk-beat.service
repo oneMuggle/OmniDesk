@@ -1,0 +1,21 @@
+[Unit]
+Description=OmniDesk Celery Beat
+After=network-online.target docker.service
+Wants=network-online.target
+Requires=docker.service
+
+[Service]
+Type=simple
+User=omnidesk
+Group=omnidesk
+WorkingDirectory=@OMNIDESK_ROOT@/current/backend
+EnvironmentFile=@OMNIDESK_ROOT@/shared/env/omnidesk.env
+ExecStart=@OMNIDESK_ROOT@/shared/venv/bin/celery -A omni_desk_backend beat -l info --schedule=@OMNIDESK_ROOT@/shared/runtime/celerybeat-schedule
+Restart=always
+RestartSec=5
+KillSignal=SIGTERM
+TimeoutStopSec=30
+UMask=0027
+
+[Install]
+WantedBy=multi-user.target
