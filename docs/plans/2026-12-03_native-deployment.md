@@ -2316,7 +2316,16 @@ INIT → PREFLIGHT → BACKUP → UNPACK → MIGRATE_PRECHECK → SAFE_STOP
 
 **关键约束：** 切换顺序不可颠倒 —— 先切 `current` 软链（SWITCH），再冻结旧版本目录（FREEZE），最后才重启服务（RESTART）。反序会让服务在新旧代码之间出现半新半旧的窗口。
 
-- [ ] **Step 1: 写失败测试**
+> **实施纠正（2026-12-03 实际实现时修正的 6 处计划缺陷）：**
+>
+> 1. **`step_08_freeze` 版本来源错误** —— 计划写 `old="$(current_version)"`，但 step 7 已把 `current` 切到新版本，此时 `current_version` 返回的是 `$TARGET_VERSION`，导致冻结判断 `[ "$old" != "$TARGET_VERSION" ]` 永远为假。**修正**：改用 `upgrade_begin` 时捕获的 `$UP_SOURCE_VERSION`。
+> 2. **`RESIDUAL_STATES` 漏掉 UNPACK** —— 计划原实现把 UNPACK 排除在残留态之外，但计划自身测试断言 UNPACK 时应拒绝新升级。**修正**：扩展为 `PREFLIGHT BACKUP UNPACK MIGRATE_PRECHECK SAFE_STOP SWITCH FREEZE MIGRATE RESTART HEALTH_CHECK VERIFY RECOVERY_ROLLBACK RECOVERY_RESTORE`。
+> 3. **`[ -n "$x" ] && y=...` 在 `set -e` 下危险** —— 当条件为假时整条语句返回非 0，`set -e` 会退出。**修正**：全文改用显式 `if` 形式。
+> 4. **`die` → `exit` 不触发 ERR trap** —— 失败后状态文件卡在中间态。**修正**：改用 EXIT trap 调用 `upgrade_fail`（按当前状态收敛到 FAILED 或 RECOVERY_ROLLBACK）+ `release_upgrade_lock`。
+> 5. **`compose_cmd` 死代码** —— deploy.sh 里不直接调 docker compose，中间件由 install.sh 管。**修正**：删掉。
+> 6. **`env_get` 重复定义** —— install.sh 和 deploy.sh 各有一份。**修正**：搬到 `common.sh`，install.sh 删除本地副本。
+
+- [x] **Step 1: 写失败测试**
 
 创建 `deployment/native/tests/test_upgrade_state.sh`：
 
@@ -2396,7 +2405,7 @@ assert_fails "state: 中间态残留时拒绝继续" assert_no_existing_safe_sto
 print_test_summary
 ```
 
-- [ ] **Step 2: 运行测试确认失败**
+- [x] **Step 2: 运行测试确认失败**
 
 ```bash
 bash deployment/native/tests/test_upgrade_state.sh
@@ -2404,7 +2413,7 @@ bash deployment/native/tests/test_upgrade_state.sh
 
 Expected: 失败 —— `source upgrade_state.sh` 找不到文件。
 
-- [ ] **Step 3: 实现 upgrade_state.sh**
+- [x] **Step 3: 实现 upgrade_state.sh**
 
 创建 `deployment/native/scripts/upgrade_state.sh`：
 
@@ -2602,7 +2611,7 @@ leave_safe_stop() {
 }
 ```
 
-- [ ] **Step 4: 运行测试确认通过**
+- [x] **Step 4: 运行测试确认通过**
 
 ```bash
 bash deployment/native/tests/test_upgrade_state.sh
@@ -2610,7 +2619,7 @@ bash deployment/native/tests/test_upgrade_state.sh
 
 Expected: `✅ 全部通过 (N 项断言)`，退出码 0。
 
-- [ ] **Step 5: 写 deploy.sh 的失败测试**
+- [x] **Step 5: 写 deploy.sh 的失败测试**
 
 创建 `deployment/native/tests/test_deploy.sh`：
 
@@ -2686,7 +2695,7 @@ assert_fails "deploy: 离线包缺少 app/backend 时失败" \
 print_test_summary
 ```
 
-- [ ] **Step 6: 运行测试确认失败**
+- [x] **Step 6: 运行测试确认失败**
 
 ```bash
 bash deployment/native/tests/test_deploy.sh
@@ -2694,7 +2703,7 @@ bash deployment/native/tests/test_deploy.sh
 
 Expected: 失败 —— `deploy.sh` 不存在。
 
-- [ ] **Step 7: 实现 deploy.sh**
+- [x] **Step 7: 实现 deploy.sh**
 
 创建 `deployment/native/scripts/deploy.sh`：
 
@@ -2970,7 +2979,7 @@ step "完成"
 if [ "$DRY_RUN" -eq 0 ]; then step_14_complete; fi
 ```
 
-- [ ] **Step 8: 运行测试确认通过**
+- [x] **Step 8: 运行测试确认通过**
 
 ```bash
 bash deployment/native/tests/test_deploy.sh
@@ -2978,7 +2987,7 @@ bash deployment/native/tests/test_deploy.sh
 
 Expected: `✅ 全部通过 (N 项断言)`，退出码 0。
 
-- [ ] **Step 9: 提交**
+- [x] **Step 9: 提交**
 
 ```bash
 chmod +x deployment/native/scripts/upgrade_state.sh deployment/native/scripts/deploy.sh
