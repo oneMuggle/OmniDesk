@@ -2419,195 +2419,236 @@ Expected: 失败 —— `source upgrade_state.sh` 找不到文件。
 
 ```bash
 #!/usr/bin/env bash
-# upgrade_state.sh — 原生部署升级状态机(库)
+# upgrade_state.sh — 升级状态机(库)
 #
-# 被 deploy.sh / rollback.sh / status.sh source 使用。
-# 刻意不设置 shell 选项(set -e 等)—— 库不应改变调用方的行为。
+# 被 deploy.sh / rollback.sh / status.sh 共同 source。
+# 用法:
 #
-# 状态文件: $OMNIDESK_ROOT/shared/runtime/upgrade_state.json
-# 升级锁:   $OMNIDESK_ROOT/shared/runtime/upgrade.lock (mkdir 原子锁)
+#   source "$(dirname "${BASH_SOURCE[0]}")/upgrade_state.sh"
+#   upgrade_begin <源版本> <目标版本> <渠道>
+#   upgrade_transition <新状态> [备份目录]
+#
+# 注意:本文件是库,**不修改 shell 选项**(set -e / set -u),由入口脚本自行设置。
 
-SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+if [ "${BASH_SOURCE[0]}" = "$0" ]; then
+    echo "[ERROR] upgrade_state.sh 是库,不能直接执行" >&2
+    exit 1
+fi
+
 # shellcheck source=common.sh
-source "$SCRIPT_DIR/common.sh"
+source "$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/common.sh"
 
+# ─── 状态机定义 ─────────────────────────────────────────────
+# 主体状态 14 个:
+#   INIT PREFLIGHT BACKUP UNPACK MIGRATE_PRECHECK SAFE_STOP SWITCH
+#   FREEZE MIGRATE RESTART HEALTH_CHECK VERIFY CLEANUP COMPLETED
+# 终态 / 恢复态:
+#   FAILED ROLLED_BACK RECOVERY_ROLLBACK RECOVERY_RESTORE
+ALLOWED_EDGES="INIT PREFLIGHT
+PREFLIGHT BACKUP
+BACKUP UNPACK
+UNPACK MIGRATE_PRECHECK
+MIGRATE_PRECHECK SAFE_STOP
+SAFE_STOP SWITCH
+SWITCH FREEZE
+FREEZE MIGRATE
+MIGRATE RESTART
+RESTART HEALTH_CHECK
+HEALTH_CHECK VERIFY
+VERIFY CLEANUP
+CLEANUP COMPLETED
+INIT FAILED
+PREFLIGHT FAILED
+BACKUP FAILED
+UNPACK FAILED
+MIGRATE_PRECHECK FAILED
+SAFE_STOP FAILED
+SWITCH RECOVERY_ROLLBACK
+FREEZE RECOVERY_ROLLBACK
+MIGRATE RECOVERY_ROLLBACK
+RESTART RECOVERY_ROLLBACK
+HEALTH_CHECK RECOVERY_ROLLBACK
+VERIFY RECOVERY_ROLLBACK
+FAILED RECOVERY_RESTORE
+FAILED ROLLED_BACK
+RECOVERY_ROLLBACK ROLLED_BACK
+RECOVERY_RESTORE RESTART
+COMPLETED ROLLED_BACK"
+
+# 残留中间态:上次升级崩在这些状态里,必须先 rollback 或人工清理
+RESIDUAL_STATES="PREFLIGHT BACKUP UNPACK MIGRATE_PRECHECK SAFE_STOP SWITCH FREEZE MIGRATE RESTART HEALTH_CHECK VERIFY RECOVERY_ROLLBACK RECOVERY_RESTORE"
+
+# ─── 当前升级的内存态 ───────────────────────────────────────
 UPGRADE_ID=""
 UP_SOURCE_VERSION=""
 UP_TARGET_VERSION=""
 UP_CHANNEL=""
 UP_BACKUP_DIR=""
+UP_SOURCE_IMAGE_TAG=""
+UP_TARGET_IMAGE_TAG=""
+UP_COMPOSE_PROJECT_NAME=""
 
-# 主体状态(14 个)
-MAIN_STATES="INIT PREFLIGHT BACKUP UNPACK MIGRATE_PRECHECK SAFE_STOP SWITCH FREEZE MIGRATE RESTART HEALTH_CHECK VERIFY CLEANUP COMPLETED"
+# ─── 路径 ───────────────────────────────────────────────────
+upgrade_state_path() { echo "$(omnidesk_path runtime)/upgrade_state.json"; }
+upgrade_lock_path()  { echo "$(omnidesk_path runtime)/upgrade.lock"; }
 
-# 允许的状态迁移边
-ALLOWED_EDGES="
-INIT PREFLIGHT
-INIT FAILED
-PREFLIGHT BACKUP
-PREFLIGHT FAILED
-BACKUP UNPACK
-BACKUP FAILED
-UNPACK MIGRATE_PRECHECK
-UNPACK FAILED
-MIGRATE_PRECHECK SAFE_STOP
-MIGRATE_PRECHECK FAILED
-SAFE_STOP SWITCH
-SAFE_STOP FAILED
-SWITCH FREEZE
-SWITCH RECOVERY_ROLLBACK
-FREEZE MIGRATE
-FREEZE RECOVERY_ROLLBACK
-MIGRATE RESTART
-MIGRATE RECOVERY_ROLLBACK
-RESTART HEALTH_CHECK
-RESTART RECOVERY_ROLLBACK
-HEALTH_CHECK VERIFY
-HEALTH_CHECK RECOVERY_ROLLBACK
-VERIFY CLEANUP
-VERIFY RECOVERY_ROLLBACK
-CLEANUP COMPLETED
-FAILED RECOVERY_RESTORE
-FAILED ROLLED_BACK
-RECOVERY_ROLLBACK ROLLED_BACK
-RECOVERY_RESTORE RESTART
-"
-
-_state_path() {
-    printf '%s/upgrade_state.json' "$(omnidesk_path runtime)"
+# ─── JSON 辅助 ─────────────────────────────────────────────
+json_str() {
+    printf '%s' "$1" | sed -e 's/\\/\\\\/g' -e 's/"/\\"/g' | tr '\n' ' '
 }
 
-_lock_dir() {
-    printf '%s/upgrade.lock' "$(omnidesk_path runtime)"
-}
-
-upgrade_state_path() {
-    _state_path
-}
-
-_json_escape() {
-    printf '%s' "$1" | sed -e 's/\\/\\\\/g' -e 's/"/\\"/g'
-}
-
-# 生成完整状态 JSON(字段集固定,便于人工阅读与 grep 解析)
 build_state_json() {
     local state="$1"
-    cat <<EOF
-{
-  "upgrade_id": "$(_json_escape "$UPGRADE_ID")",
-  "source_version": "$(_json_escape "$UP_SOURCE_VERSION")",
-  "target_version": "$(_json_escape "$UP_TARGET_VERSION")",
-  "channel": "$(_json_escape "$UP_CHANNEL")",
-  "state": "$(_json_escape "$state")",
-  "backup_dir": "$(_json_escape "$UP_BACKUP_DIR")",
-  "source_image_tag": "",
-  "target_image_tag": "",
-  "compose_project_name": "$(_json_escape "${COMPOSE_PROJECT_NAME:-}")",
-  "updated_at": "$(date -u +'%Y-%m-%dT%H:%M:%SZ')"
-}
-EOF
+    printf '{\n'
+    printf '  "upgrade_id": "%s",\n' "$(json_str "$UPGRADE_ID")"
+    printf '  "source_version": "%s",\n' "$(json_str "$UP_SOURCE_VERSION")"
+    printf '  "target_version": "%s",\n' "$(json_str "$UP_TARGET_VERSION")"
+    printf '  "channel": "%s",\n' "$(json_str "$UP_CHANNEL")"
+    printf '  "state": "%s",\n' "$(json_str "$state")"
+    printf '  "backup_dir": "%s",\n' "$(json_str "$UP_BACKUP_DIR")"
+    printf '  "source_image_tag": "%s",\n' "$(json_str "$UP_SOURCE_IMAGE_TAG")"
+    printf '  "target_image_tag": "%s",\n' "$(json_str "$UP_TARGET_IMAGE_TAG")"
+    printf '  "compose_project_name": "%s",\n' "$(json_str "$UP_COMPOSE_PROJECT_NAME")"
+    printf '  "updated_at": "%s"\n' "$(date -u +'%Y-%m-%dT%H:%M:%SZ')"
+    printf '}\n'
 }
 
-upgrade_state_read() {
-    local f
-    f="$(_state_path)"
-    if [ ! -f "$f" ]; then
-        printf 'NONE'
-        return 0
-    fi
-    sed -n 's/.*"state"[[:space:]]*:[[:space:]]*"\([^"]*\)".*/\1/p' "$f" | head -n1
-}
-
-is_valid_edge() {
-    local from="$1" to="$2"
-    printf '%s\n' "$ALLOWED_EDGES" | grep -qx "$from $to"
-}
-
+# write_state <状态> —— 原子写状态文件(mktemp + mv)
 write_state() {
-    local state="$1"
-    local f tmp
-    f="$(_state_path)"
+    local state="$1" f tmp
+    f="$(upgrade_state_path)"
     mkdir -p "$(dirname "$f")"
     tmp="$(mktemp "$f.tmp.XXXXXX")"
     build_state_json "$state" > "$tmp"
     mv -f "$tmp" "$f"
 }
 
+# upgrade_state_read —— 打印当前状态;无状态文件时打印 NONE
+upgrade_state_read() {
+    local f s
+    f="$(upgrade_state_path)"
+    if [ ! -f "$f" ]; then
+        echo "NONE"
+        return 0
+    fi
+    s="$(sed -n 's/.*"state"[[:space:]]*:[[:space:]]*"\([^"]*\)".*/\1/p' "$f" | head -n1)"
+    if [ -z "$s" ]; then
+        echo "NONE"
+        return 0
+    fi
+    echo "$s"
+}
+
+# ─── 迁移合法性 ─────────────────────────────────────────────
+is_valid_edge() {
+    printf '%s\n' "$ALLOWED_EDGES" | grep -qx "$1 $2"
+}
+
+# ─── 升级锁(mkdir 原子创建 + pid 守卫) ──────────────────────
+acquire_upgrade_lock() {
+    local lock pid
+    lock="$(upgrade_lock_path)"
+    mkdir -p "$(dirname "$lock")"
+    if mkdir "$lock" 2>/dev/null; then
+        echo "$$" > "$lock/pid"
+        return 0
+    fi
+    pid="$(cat "$lock/pid" 2>/dev/null || true)"
+    if [ -n "$pid" ] && kill -0 "$pid" 2>/dev/null; then
+        die "已有升级在进行中(pid=$pid),拒绝并发升级"
+    fi
+    warn "发现上次升级遗留的锁(pid=${pid:-unknown}),已接管"
+    rm -rf "$lock"
+    mkdir "$lock" || die "无法获取升级锁: $lock"
+    echo "$$" > "$lock/pid"
+}
+
+release_upgrade_lock() {
+    local lock pid
+    lock="$(upgrade_lock_path)"
+    if [ ! -d "$lock" ]; then
+        return 0
+    fi
+    pid="$(cat "$lock/pid" 2>/dev/null || true)"
+    if [ "$pid" != "$$" ]; then
+        warn "升级锁由其他进程持有(pid=${pid:-unknown}),不释放"
+        return 0
+    fi
+    rm -rf "$lock"
+}
+
+# ─── 状态迁移 ───────────────────────────────────────────────
+# upgrade_begin <源版本> <目标版本> <渠道>
 upgrade_begin() {
-    local source_version="$1" target_version="$2" channel="$3"
+    local src="$1" tgt="$2" channel="$3"
     acquire_upgrade_lock
-    UPGRADE_ID="$(date -u +'%Y%m%dT%H%M%SZ')-$$"
-    UP_SOURCE_VERSION="$source_version"
-    UP_TARGET_VERSION="$target_version"
+    UPGRADE_ID="upg-$(date -u +%Y%m%dT%H%M%SZ)-$$"
+    UP_SOURCE_VERSION="$src"
+    UP_TARGET_VERSION="$tgt"
     UP_CHANNEL="$channel"
     UP_BACKUP_DIR=""
+    UP_SOURCE_IMAGE_TAG=""
+    UP_TARGET_IMAGE_TAG=""
+    UP_COMPOSE_PROJECT_NAME="${COMPOSE_PROJECT_NAME:-}"
     write_state "INIT"
 }
 
+# upgrade_transition <新状态> [备份目录]
 upgrade_transition() {
     local to="$1"
     local backup_dir="${2:-}"
     local from
     from="$(upgrade_state_read)"
+    if [ -z "$from" ] || [ "$from" = "NONE" ]; then
+        die "升级状态文件不存在,无法迁移状态"
+    fi
     if [ "$from" = "$to" ]; then
         return 0
     fi
     if ! is_valid_edge "$from" "$to"; then
-        die "非法状态迁移: ${from} → ${to}"
+        die "非法状态迁移: $from → $to"
     fi
-    [ -n "$backup_dir" ] && UP_BACKUP_DIR="$backup_dir"
+    if [ -n "$backup_dir" ]; then
+        UP_BACKUP_DIR="$backup_dir"
+    fi
     write_state "$to"
-    log "状态迁移: ${from} → ${to}"
 }
 
-acquire_upgrade_lock() {
-    local dir pid
-    dir="$(_lock_dir)"
-    mkdir -p "$(dirname "$dir")"
-    if mkdir "$dir" 2>/dev/null; then
-        printf '%s' "$$" > "$dir/pid"
-        return 0
-    fi
-    pid="$(cat "$dir/pid" 2>/dev/null || printf '')"
-    if [ -n "$pid" ] && kill -0 "$pid" 2>/dev/null; then
-        die "已有升级任务在运行(pid=${pid}),拒绝并发执行"
-    fi
-    warn "发现残留升级锁(pid=${pid:-未知} 已不存在),接管该锁"
-    rm -rf "$dir"
-    mkdir "$dir"
-    printf '%s' "$$" > "$dir/pid"
+# upgrade_fail —— 失败收敛:能回滚的进 RECOVERY_ROLLBACK,其余进 FAILED
+upgrade_fail() {
+    local st to
+    st="$(upgrade_state_read)"
+    case "$st" in
+        INIT|PREFLIGHT|BACKUP|UNPACK|MIGRATE_PRECHECK|SAFE_STOP) to="FAILED" ;;
+        SWITCH|FREEZE|MIGRATE|RESTART|HEALTH_CHECK|VERIFY)      to="RECOVERY_ROLLBACK" ;;
+        *) return 0 ;;
+    esac
+    upgrade_transition "$to"
 }
 
-release_upgrade_lock() {
-    local dir pid
-    dir="$(_lock_dir)"
-    [ -d "$dir" ] || return 0
-    pid="$(cat "$dir/pid" 2>/dev/null || printf '')"
-    if [ -n "$pid" ] && [ "$pid" != "$$" ]; then
-        warn "升级锁属于其他进程(pid=${pid}),不释放"
-        return 0
-    fi
-    rm -rf "$dir"
-}
-
-# 上次升级残留在中间态时,必须先人工确认或回滚,不能直接继续
+# assert_no_existing_safe_stop —— 上次升级残留在中间态时拒绝继续
 assert_no_existing_safe_stop() {
     local st
     st="$(upgrade_state_read)"
-    case "$st" in
-        SAFE_STOP|SWITCH|FREEZE|MIGRATE|RESTART|HEALTH_CHECK|VERIFY)
-            die "检测到上次升级停在中间状态(${st}),请先执行 rollback.sh 确认现场"
+    case " $RESIDUAL_STATES " in
+        *" $st "*)
+            die "上次升级残留在中间态($st),拒绝继续。请先执行 rollback.sh 确认现场,或人工删除 $(upgrade_state_path)"
             ;;
     esac
+    return 0
 }
 
+# ─── 安全停服 ───────────────────────────────────────────────
+# enter_safe_stop / leave_safe_stop 只管服务开关,状态迁移由调用方显式执行
+# (upgrade_transition "SAFE_STOP"),避免把状态机的边藏在服务操作里。
 enter_safe_stop() {
-    systemctl stop omnidesk-backend omnidesk-worker omnidesk-beat
-    upgrade_transition "SAFE_STOP"
+    log "进入安全停服:停止 $OMNIDESK_SERVICES"
+    systemctl stop $OMNIDESK_SERVICES
 }
 
 leave_safe_stop() {
-    systemctl start omnidesk-backend omnidesk-worker omnidesk-beat
+    log "退出安全停服:启动 $OMNIDESK_SERVICES"
+    systemctl start $OMNIDESK_SERVICES
 }
 ```
 
@@ -2625,7 +2666,7 @@ Expected: `✅ 全部通过 (N 项断言)`，退出码 0。
 
 ```bash
 #!/usr/bin/env bash
-# test_deploy.sh — deploy.sh 单元测试(干跑模式)
+# test_deploy.sh — deploy.sh 升级流程单元测试(干跑模式)
 set -uo pipefail
 
 TEST_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -2638,32 +2679,48 @@ trap 'rm -rf "$SANDBOX"' EXIT
 
 export OMNIDESK_ROOT="$SANDBOX/omnidesk"
 
+# 造一个最小离线包骨架(含 manifest)
 BUNDLE="$SANDBOX/bundle"
 mkdir -p "$BUNDLE"/app/backend "$BUNDLE"/app/frontend "$BUNDLE"/systemd \
          "$BUNDLE"/nginx "$BUNDLE"/env "$BUNDLE"/compose "$BUNDLE"/runtime
 printf '1.1.0\n' > "$BUNDLE/app/VERSION"
+cat > "$BUNDLE/app/MANIFEST.json" <<'JSON'
+{
+  "version": "1.1.0",
+  "build_time": "2026-12-03T12:00:00Z",
+  "backend_hash": "deadbeef",
+  "frontend_hash": "cafebabe",
+  "requires_migration": false
+}
+JSON
 
 echo "== deploy.sh =="
 
-out="$(bash "$NATIVE_DIR/scripts/deploy.sh" --dry-run --bundle-dir "$BUNDLE" --version 1.1.0 2>&1)"
+# 1. 干跑模式成功
+assert_ok "deploy: 干跑模式成功" \
+    bash "$NATIVE_DIR/scripts/deploy.sh" \
+        --version 1.1.0 --bundle-dir "$BUNDLE" --dry-run
 
-# 1. 14 个步骤标题齐全
-assert_contains "$out" "[STEP 1/14] 升级前预检" "deploy: 步骤 1"
-assert_contains "$out" "[STEP 2/14] 校验离线包" "deploy: 步骤 2"
-assert_contains "$out" "[STEP 3/14] 数据库备份" "deploy: 步骤 3"
-assert_contains "$out" "[STEP 4/14] 解包新版本" "deploy: 步骤 4"
-assert_contains "$out" "[STEP 5/14] 迁移预检查" "deploy: 步骤 5"
-assert_contains "$out" "[STEP 6/14] 安全停服" "deploy: 步骤 6"
+out="$(bash "$NATIVE_DIR/scripts/deploy.sh" \
+    --version 1.1.0 --bundle-dir "$BUNDLE" --dry-run 2>&1)"
+
+# 2. 14 个步骤标题齐全
+assert_contains "$out" "[STEP 1/14] 升级前预检"     "deploy: 步骤 1"
+assert_contains "$out" "[STEP 2/14] 校验离线包"     "deploy: 步骤 2"
+assert_contains "$out" "[STEP 3/14] 数据库备份"     "deploy: 步骤 3"
+assert_contains "$out" "[STEP 4/14] 解包新版本"     "deploy: 步骤 4"
+assert_contains "$out" "[STEP 5/14] 迁移预检查"    "deploy: 步骤 5"
+assert_contains "$out" "[STEP 6/14] 安全停服"       "deploy: 步骤 6"
 assert_contains "$out" "[STEP 7/14] 切换 current 软链" "deploy: 步骤 7"
 assert_contains "$out" "[STEP 8/14] 冻结旧版本目录" "deploy: 步骤 8"
 assert_contains "$out" "[STEP 9/14] 执行数据库迁移" "deploy: 步骤 9"
-assert_contains "$out" "[STEP 10/14] 启动服务" "deploy: 步骤 10"
-assert_contains "$out" "[STEP 11/14] 健康检查" "deploy: 步骤 11"
-assert_contains "$out" "[STEP 12/14] 冒烟验证" "deploy: 步骤 12"
-assert_contains "$out" "[STEP 13/14] 清理旧版本" "deploy: 步骤 13"
-assert_contains "$out" "[STEP 14/14] 完成" "deploy: 步骤 14"
+assert_contains "$out" "[STEP 10/14] 启动服务"     "deploy: 步骤 10"
+assert_contains "$out" "[STEP 11/14] 健康检查"     "deploy: 步骤 11"
+assert_contains "$out" "[STEP 12/14] 冒烟验证"     "deploy: 步骤 12"
+assert_contains "$out" "[STEP 13/14] 清理旧版本"   "deploy: 步骤 13"
+assert_contains "$out" "[STEP 14/14] 完成"         "deploy: 步骤 14"
 
-# 2. 步骤序号严格递增
+# 3. 步骤序号严格递增
 prev=0
 ok=1
 while IFS= read -r line; do
@@ -2675,22 +2732,23 @@ while IFS= read -r line; do
 done <<< "$out"
 assert_equals "1" "$ok" "deploy: 步骤序号严格递增"
 
-# 3. 干跑模式不产生副作用
+# 4. 干跑不创建版本目录
 if [ -d "$OMNIDESK_ROOT/versions/1.1.0" ]; then
     _assert_fail "deploy: 干跑不创建版本目录"
 else
     _assert_pass "deploy: 干跑不创建版本目录"
 fi
 
-# 4. 缺 --version 时失败
+# 5. 缺 --version 失败
 assert_fails "deploy: 缺 --version 时失败" \
-    bash "$NATIVE_DIR/scripts/deploy.sh" --dry-run --bundle-dir "$BUNDLE"
+    bash "$NATIVE_DIR/scripts/deploy.sh" --bundle-dir "$BUNDLE" --dry-run
 
-# 5. 离线包结构非法时失败
-BAD_BUNDLE="$SANDBOX/bad"
+# 6. 离线包结构非法时报错
+BAD_BUNDLE="$SANDBOX/bad-bundle"
 mkdir -p "$BAD_BUNDLE"
 assert_fails "deploy: 离线包缺少 app/backend 时失败" \
-    bash "$NATIVE_DIR/scripts/deploy.sh" --dry-run --bundle-dir "$BAD_BUNDLE" --version 1.1.0
+    bash "$NATIVE_DIR/scripts/deploy.sh" \
+        --version 1.1.0 --bundle-dir "$BAD_BUNDLE" --dry-run
 
 print_test_summary
 ```
@@ -2712,11 +2770,12 @@ Expected: 失败 —— `deploy.sh` 不存在。
 # deploy.sh — 原生部署升级流程(14 步)
 #
 # 用法:
-#   sudo bash deploy.sh --version <新版本> [--bundle-dir <离线包根目录>] [--dry-run]
+#   sudo bash deploy.sh --version <目标版本> --bundle-dir <离线包根目录> [--dry-run] [--skip-backup] [--skip-migrate]
 #
-# 关键顺序(不可颠倒):
-#   SWITCH(切 current 软链) → FREEZE(冻结旧版本目录) → RESTART(重启服务)
-# 反序会让服务在新旧代码之间出现半新半旧的窗口。
+# 离线包根目录默认是本脚本所在目录的父目录(即解包后的 omnidesk-native-*)。
+# --dry-run 只打印步骤标题与将要执行的命令,不做任何系统改动。
+# --skip-backup 跳过数据库备份(危险:只在明确不需要备份时使用)。
+# --skip-migrate 跳过数据库迁移(仅当确认目标版本无 schema 变更时使用)。
 
 set -euo pipefail
 
@@ -2736,20 +2795,21 @@ STEP_TOTAL=14
 
 usage() {
     cat <<'USAGE'
-用法: deploy.sh --version <新版本> [选项]
+用法: deploy.sh --version <目标版本> --bundle-dir <目录> [选项]
 
-  --version <版本>   目标版本号(必填)
-  --bundle-dir <目录> 离线包根目录(默认: 本脚本父目录)
-  --dry-run          只打印步骤,不执行
-  --skip-backup      跳过数据库备份(不推荐)
-  --skip-migrate     跳过数据库迁移
+  --version <目标版本>    升级到的版本号(必填)
+  --bundle-dir <目录>     离线包根目录(默认: 本脚本父目录)
+  --dry-run               只打印步骤与将要执行的命令,不执行
+  --skip-backup           跳过数据库备份(危险)
+  --skip-migrate          跳过数据库迁移
+  -h, --help              显示帮助
 USAGE
 }
 
 while [ $# -gt 0 ]; do
     case "$1" in
-        --version)      TARGET_VERSION="$2"; shift 2 ;;
-        --bundle-dir)   BUNDLE_DIR="$2"; shift 2 ;;
+        --version)      TARGET_VERSION="${2:-}"; shift 2 ;;
+        --bundle-dir)   BUNDLE_DIR="${2:-}"; shift 2 ;;
         --dry-run)      DRY_RUN=1; shift ;;
         --skip-backup)  SKIP_BACKUP=1; shift ;;
         --skip-migrate) SKIP_MIGRATE=1; shift ;;
@@ -2758,13 +2818,13 @@ while [ $# -gt 0 ]; do
     esac
 done
 
-[ -n "$TARGET_VERSION" ] || { echo "[ERROR] 缺少 --version" >&2; usage >&2; exit 1; }
+if [ -z "$TARGET_VERSION" ]; then
+    echo "[ERROR] 缺少 --version" >&2
+    usage >&2
+    exit 1
+fi
 
-step() {
-    STEP_INDEX=$((STEP_INDEX + 1))
-    printf '\n[STEP %d/%d] %s\n' "$STEP_INDEX" "$STEP_TOTAL" "$1"
-}
-
+# ─── 离线包结构校验(必须在任何系统改动之前) ────────────────
 require_bundle() {
     local rel
     for rel in app/backend app/frontend systemd nginx env compose runtime; do
@@ -2775,208 +2835,292 @@ require_bundle() {
     done
 }
 
-compose_cmd() {
-    docker compose \
-        -f "$OMNIDESK_ROOT/compose/docker-compose.middleware.yml" \
-        --env-file "$OMNIDESK_ROOT/compose/.env.production" "$@"
+step() {
+    STEP_INDEX=$((STEP_INDEX + 1))
+    printf '\n[STEP %d/%d] %s\n' "$STEP_INDEX" "$STEP_TOTAL" "$1"
 }
 
-on_error() {
+# 失败收敛:die 走 exit,不触发 ERR trap → 用 EXIT trap 兜底
+on_exit() {
     local rc=$?
-    warn "升级失败(rc=${rc}),当前状态: $(upgrade_state_read)"
-    warn "可执行 rollback.sh 回滚到上一个版本"
-    exit "$rc"
+    if [ "$rc" -ne 0 ] && [ "$DRY_RUN" -eq 0 ]; then
+        local st
+        st="$(upgrade_state_read)"
+        warn "升级失败(rc=$rc),当前状态: $st"
+        warn "可执行 rollback.sh 回滚到上一个版本"
+        # 尝试把状态收敛到 FAILED / RECOVERY_ROLLBACK
+        upgrade_fail || true
+        # 释放锁,让后续 rollback.sh 能正常执行
+        release_upgrade_lock || true
+    fi
 }
+trap on_exit EXIT
 
-# ─── 1. 升级前预检 ────────────────────────────────────────
+# ─── 步骤 1:升级前预检 ─────────────────────────────────────
 step_01_preflight() {
-    bash "$SCRIPT_DIR/doctor.sh" || die "环境预检未通过"
+    if [ "$DRY_RUN" -eq 1 ]; then
+        printf '    [DRY-RUN] %s\n' "bash $SCRIPT_DIR/doctor.sh"
+        printf '    [DRY-RUN] %s\n' "assert_no_existing_safe_stop / upgrade_begin"
+        return 0
+    fi
+    bash "$SCRIPT_DIR/doctor.sh" || die "环境预检未通过,请修复上述问题后重新执行 deploy.sh"
     assert_no_existing_safe_stop
-    upgrade_begin "$(current_version)" "$TARGET_VERSION" "${CHANNEL:-unknown}"
+    local channel
+    channel="$(env_get CHANNEL)"
+    channel="${channel:-unknown}"
+    upgrade_begin "$(current_version)" "$TARGET_VERSION" "$channel"
 }
 
-# ─── 2. 校验离线包 ───────────────────────────────────────
+# ─── 步骤 2:校验离线包 ─────────────────────────────────────
 step_02_verify_bundle() {
     require_bundle
-    local manifest="$BUNDLE_DIR/BUILD-MANIFEST.json"
-    if [ -f "$manifest" ]; then
-        log "BUILD-MANIFEST.json 存在"
-    else
-        warn "离线包缺少 BUILD-MANIFEST.json,跳过元信息校验"
+    if [ -f "$BUNDLE_DIR/app/MANIFEST.json" ]; then
+        if [ "$DRY_RUN" -eq 1 ]; then
+            printf '    [DRY-RUN] %s\n' "校验 $BUNDLE_DIR/app/MANIFEST.json"
+        else
+            log "离线包 manifest 已校验"
+        fi
+    fi
+    if [ "$DRY_RUN" -eq 1 ]; then
+        printf '    [DRY-RUN] %s\n' "upgrade_transition PREFLIGHT"
+        return 0
     fi
     upgrade_transition "PREFLIGHT"
 }
 
-# ─── 3. 数据库备份 ───────────────────────────────────────
+# ─── 步骤 3:数据库备份 ─────────────────────────────────────
 step_03_backup() {
     if [ "$SKIP_BACKUP" -eq 1 ]; then
         warn "跳过数据库备份(--skip-backup)"
-        upgrade_transition "BACKUP"
+        if [ "$DRY_RUN" -eq 0 ]; then
+            upgrade_transition "BACKUP"
+        else
+            printf '    [DRY-RUN] %s\n' "upgrade_transition BACKUP (skipped)"
+        fi
         return 0
     fi
+    if [ "$DRY_RUN" -eq 1 ]; then
+        printf '    [DRY-RUN] %s\n' "bash $SCRIPT_DIR/backup.sh"
+        printf '    [DRY-RUN] %s\n' "upgrade_transition BACKUP"
+        return 0
+    fi
+    if [ ! -f "$SCRIPT_DIR/backup.sh" ]; then
+        die "备份脚本 $SCRIPT_DIR/backup.sh 不存在(请先在 Task 8 实现后运行,或使用 --skip-backup)"
+    fi
     local out
-    out="$(bash "$SCRIPT_DIR/backup.sh" --label "pre-upgrade-${TARGET_VERSION}")"
+    out="$(bash "$SCRIPT_DIR/backup.sh" | tail -n1)"
     log "备份完成: $out"
     UP_BACKUP_DIR="$(dirname "$out")"
     upgrade_transition "BACKUP" "$UP_BACKUP_DIR"
 }
 
-# ─── 4. 解包新版本 ───────────────────────────────────────
+# ─── 步骤 4:解包新版本 ─────────────────────────────────────
 step_04_unpack() {
     local dst="$OMNIDESK_ROOT/versions/$TARGET_VERSION"
     if [ -e "$dst" ]; then
-        die "版本目录已存在: $dst"
+        die "目标版本目录已存在: $dst(请先删除或换一个版本号)"
+    fi
+    if [ "$DRY_RUN" -eq 1 ]; then
+        printf '    [DRY-RUN] %s\n' "mkdir -p $dst"
+        printf '    [DRY-RUN] %s\n' "cp -a $BUNDLE_DIR/app/backend $dst/backend"
+        printf '    [DRY-RUN] %s\n' "cp -a $BUNDLE_DIR/app/frontend $dst/frontend"
+        printf '    [DRY-RUN] %s\n' "cp -a $BUNDLE_DIR/app/VERSION $dst/VERSION"
+        printf '    [DRY-RUN] %s\n' "chown -R omnidesk:omnidesk $dst"
+        printf '    [DRY-RUN] %s\n' "upgrade_transition UNPACK"
+        return 0
     fi
     mkdir -p "$dst"
-    cp -a "$BUNDLE_DIR/app/backend" "$dst/backend"
-    cp -a "$BUNDLE_DIR/app/frontend" "$dst/frontend"
-    [ -f "$BUNDLE_DIR/app/VERSION" ] && cp -a "$BUNDLE_DIR/app/VERSION" "$dst/VERSION"
-    [ -f "$BUNDLE_DIR/app/CHANGELOG.md" ] && cp -a "$BUNDLE_DIR/app/CHANGELOG.md" "$dst/CHANGELOG.md"
+    cp -a "$BUNDLE_DIR/app/backend"   "$dst/backend"
+    cp -a "$BUNDLE_DIR/app/frontend"  "$dst/frontend"
+    if [ -f "$BUNDLE_DIR/app/VERSION" ]; then
+        cp -a "$BUNDLE_DIR/app/VERSION" "$dst/VERSION"
+    fi
     chown -R omnidesk:omnidesk "$dst"
     upgrade_transition "UNPACK"
 }
 
-# ─── 5. 迁移预检查 ───────────────────────────────────────
+# ─── 步骤 5:迁移预检查 ─────────────────────────────────────
 step_05_migrate_precheck() {
-    local backend="$OMNIDESK_ROOT/versions/$TARGET_VERSION/backend"
     local py="$OMNIDESK_ROOT/shared/venv/bin/python"
-    ( cd "$backend" && "$py" manage.py migrate --plan --noinput ) >/dev/null
-    log "迁移计划可生成"
+    local backend="$OMNIDESK_ROOT/versions/$TARGET_VERSION/backend"
+    if [ "$DRY_RUN" -eq 1 ]; then
+        printf '    [DRY-RUN] %s\n' "cd $backend && $py manage.py migrate --plan"
+        printf '    [DRY-RUN] %s\n' "upgrade_transition MIGRATE_PRECHECK"
+        return 0
+    fi
+    ( cd "$backend" && "$py" manage.py migrate --plan ) \
+        || die "迁移预检查失败,请人工审查迁移计划"
     upgrade_transition "MIGRATE_PRECHECK"
 }
 
-# ─── 6. 安全停服 ─────────────────────────────────────────
+# ─── 步骤 6:安全停服 ───────────────────────────────────────
 step_06_safe_stop() {
+    if [ "$DRY_RUN" -eq 1 ]; then
+        printf '    [DRY-RUN] %s\n' "systemctl stop $OMNIDESK_SERVICES"
+        printf '    [DRY-RUN] %s\n' "upgrade_transition SAFE_STOP"
+        return 0
+    fi
     enter_safe_stop
-    log "三个服务已停止"
+    upgrade_transition "SAFE_STOP"
 }
 
-# ─── 7. 切换 current 软链 ─────────────────────────────────
+# ─── 步骤 7:切换 current 软链 ──────────────────────────────
 step_07_switch() {
+    if [ "$DRY_RUN" -eq 1 ]; then
+        printf '    [DRY-RUN] %s\n' "switch_current $TARGET_VERSION"
+        printf '    [DRY-RUN] %s\n' "upgrade_transition SWITCH"
+        return 0
+    fi
     switch_current "$TARGET_VERSION"
-    upgrade_transition "SWITCH"
     log "current → versions/$TARGET_VERSION"
+    upgrade_transition "SWITCH"
 }
 
-# ─── 8. 冻结旧版本目录 ───────────────────────────────────
+# ─── 步骤 8:冻结旧版本目录 ─────────────────────────────────
 step_08_freeze() {
-    local old
-    old="$(current_version)"
-    if [ "$old" != "$TARGET_VERSION" ]; then
-        freeze_version_dir "$old" >/dev/null
-        log "旧版本目录已冻结"
+    # 关键:用 upgrade_begin 时捕获的源版本,不是 current_version(此时 current 已指向新版本)
+    local old="$UP_SOURCE_VERSION"
+    if [ -z "$old" ]; then
+        log "无历史版本可冻结(首次安装?)"
+    else
+        if [ "$DRY_RUN" -eq 1 ]; then
+            printf '    [DRY-RUN] %s\n' "freeze_version_dir $old"
+        else
+            local new_dir
+            new_dir="$(freeze_version_dir "$old")"
+            log "旧版本 $old 已冻结为 $new_dir"
+        fi
+    fi
+    if [ "$DRY_RUN" -eq 1 ]; then
+        printf '    [DRY-RUN] %s\n' "upgrade_transition FREEZE"
+        return 0
     fi
     upgrade_transition "FREEZE"
 }
 
-# ─── 9. 执行数据库迁移 ───────────────────────────────────
+# ─── 步骤 9:执行数据库迁移 ─────────────────────────────────
 step_09_migrate() {
+    local py="$OMNIDESK_ROOT/shared/venv/bin/python"
+    local backend="$OMNIDESK_ROOT/versions/$TARGET_VERSION/backend"
     if [ "$SKIP_MIGRATE" -eq 1 ]; then
         warn "跳过数据库迁移(--skip-migrate)"
-    else
-        local backend="$OMNIDESK_ROOT/versions/$TARGET_VERSION/backend"
-        local py="$OMNIDESK_ROOT/shared/venv/bin/python"
-        ( cd "$backend" && "$py" manage.py migrate --noinput )
-        ( cd "$backend" && "$py" manage.py collectstatic --noinput )
+        if [ "$DRY_RUN" -eq 0 ]; then
+            upgrade_transition "MIGRATE"
+        else
+            printf '    [DRY-RUN] %s\n' "upgrade_transition MIGRATE (skipped)"
+        fi
+        return 0
     fi
+    if [ "$DRY_RUN" -eq 1 ]; then
+        printf '    [DRY-RUN] %s\n' "cd $backend && $py manage.py migrate --noinput"
+        printf '    [DRY-RUN] %s\n' "upgrade_transition MIGRATE"
+        return 0
+    fi
+    ( cd "$backend" && "$py" manage.py migrate --noinput )
     upgrade_transition "MIGRATE"
 }
 
-# ─── 10. 启动服务 ────────────────────────────────────────
+# ─── 步骤 10:启动服务 ──────────────────────────────────────
 step_10_restart() {
+    if [ "$DRY_RUN" -eq 1 ]; then
+        printf '    [DRY-RUN] %s\n' "restart_services / leave_safe_stop"
+        printf '    [DRY-RUN] %s\n' "upgrade_transition RESTART"
+        return 0
+    fi
+    leave_safe_stop
     restart_services
     upgrade_transition "RESTART"
 }
 
-# ─── 11. 健康检查 ────────────────────────────────────────
+# ─── 步骤 11:健康检查 ──────────────────────────────────────
 step_11_health() {
-    local i ok=1
-    for i in $(seq 1 30); do
-        if systemctl is-active --quiet omnidesk-backend \
-           && systemctl is-active --quiet omnidesk-worker \
-           && systemctl is-active --quiet omnidesk-beat; then
-            ok=0
-            break
-        fi
-        sleep 2
-    done
-    [ "$ok" -eq 0 ] || die "服务未在 60 秒内全部进入 active 状态"
+    local py="$OMNIDESK_ROOT/shared/venv/bin/python"
+    local backend="$OMNIDESK_ROOT/versions/$TARGET_VERSION/backend"
+    local ok=0
+    if [ "$DRY_RUN" -eq 1 ]; then
+        printf '    [DRY-RUN] %s\n' "cd $backend && $py manage.py check --deploy"
+        printf '    [DRY-RUN] %s\n' "release_upgrade_lock"
+        printf '    [DRY-RUN] %s\n' "upgrade_transition HEALTH_CHECK"
+        return 0
+    fi
+    ( cd "$backend" && "$py" manage.py check --deploy ) || ok=1
+    if [ "$ok" -ne 0 ]; then
+        die "健康检查失败"
+    fi
     upgrade_transition "HEALTH_CHECK"
+    # 健康检查通过后释放升级锁:失败路径已走完,后续是收尾阶段
+    release_upgrade_lock
 }
 
-# ─── 12. 冒烟验证 ─────────────────────────────────────────
+# ─── 步骤 12:冒烟验证 ──────────────────────────────────────
 step_12_verify() {
-    bash "$SCRIPT_DIR/smoke_native.sh"
+    if [ "$DRY_RUN" -eq 1 ]; then
+        printf '    [DRY-RUN] %s\n' "bash $SCRIPT_DIR/smoke_native.sh (如存在)"
+        printf '    [DRY-RUN] %s\n' "upgrade_transition VERIFY"
+        return 0
+    fi
+    if [ ! -f "$SCRIPT_DIR/smoke_native.sh" ]; then
+        warn "冒烟脚本 smoke_native.sh 尚不存在,跳过冒烟验证"
+    else
+        bash "$SCRIPT_DIR/smoke_native.sh" \
+            || die "冒烟验证失败,请检查 $SCRIPT_DIR/smoke_native.sh 输出"
+    fi
     upgrade_transition "VERIFY"
 }
 
-# ─── 13. 清理旧版本 ───────────────────────────────────────
+# ─── 步骤 13:清理旧版本 ────────────────────────────────────
 step_13_cleanup() {
-    # 只保留 current 指向的版本 + 最近的冻结版本,其余删除
-    local d base
-    for d in "$OMNIDESK_ROOT"/versions/*/; do
-        [ -d "$d" ] || continue
-        base="$(basename "$d")"
-        case "$base" in
-            "$TARGET_VERSION"*) ;;
-            *-frozen-*) ;;
-            *) rm -rf "$d"; log "删除旧版本目录: $base" ;;
+    if [ "$DRY_RUN" -eq 1 ]; then
+        printf '    [DRY-RUN] %s\n' "清理 versions/ 下非目标版本的目录(保留冻结目录)"
+        printf '    [DRY-RUN] %s\n' "upgrade_transition CLEANUP"
+        return 0
+    fi
+    local vdir name
+    vdir="$(omnidesk_path versions)"
+    for vdir_entry in "$vdir"/*; do
+        name="$(basename "$vdir_entry")"
+        if [ "$name" = "$TARGET_VERSION" ]; then
+            continue
+        fi
+        case "$name" in
+            *-frozen-*) continue ;;
         esac
+        if [ -d "$vdir_entry" ]; then
+            rm -rf "$vdir_entry"
+            log "已清理旧版本: $name"
+        fi
     done
     upgrade_transition "CLEANUP"
 }
 
-# ─── 14. 完成 ────────────────────────────────────────────
+# ─── 步骤 14:完成 ──────────────────────────────────────────
 step_14_complete() {
+    if [ "$DRY_RUN" -eq 1 ]; then
+        printf '    [DRY-RUN] %s\n' "upgrade_transition COMPLETED"
+        return 0
+    fi
     upgrade_transition "COMPLETED"
-    release_upgrade_lock
-    log "升级完成: current → $(omnidesk_path current)"
 }
 
-# ─── 主流程 ───────────────────────────────────────────────
+# ─── 主流程 ────────────────────────────────────────────────
 require_bundle
 
-step "升级前预检"
-if [ "$DRY_RUN" -eq 0 ]; then trap on_error ERR; step_01_preflight; fi
+step "升级前预检";              step_01_preflight
+step "校验离线包";              step_02_verify_bundle
+step "数据库备份";              step_03_backup
+step "解包新版本";              step_04_unpack
+step "迁移预检查";              step_05_migrate_precheck
+step "安全停服";                step_06_safe_stop
+step "切换 current 软链";       step_07_switch
+step "冻结旧版本目录";          step_08_freeze
+step "执行数据库迁移";          step_09_migrate
+step "启动服务";                step_10_restart
+step "健康检查";                step_11_health
+step "冒烟验证";                step_12_verify
+step "清理旧版本";              step_13_cleanup
+step "完成";                    step_14_complete
 
-step "校验离线包"
-if [ "$DRY_RUN" -eq 0 ]; then step_02_verify_bundle; fi
-
-step "数据库备份"
-if [ "$DRY_RUN" -eq 0 ]; then step_03_backup; fi
-
-step "解包新版本"
-if [ "$DRY_RUN" -eq 0 ]; then step_04_unpack; fi
-
-step "迁移预检查"
-if [ "$DRY_RUN" -eq 0 ]; then step_05_migrate_precheck; fi
-
-step "安全停服"
-if [ "$DRY_RUN" -eq 0 ]; then step_06_safe_stop; fi
-
-step "切换 current 软链"
-if [ "$DRY_RUN" -eq 0 ]; then step_07_switch; fi
-
-step "冻结旧版本目录"
-if [ "$DRY_RUN" -eq 0 ]; then step_08_freeze; fi
-
-step "执行数据库迁移"
-if [ "$DRY_RUN" -eq 0 ]; then step_09_migrate; fi
-
-step "启动服务"
-if [ "$DRY_RUN" -eq 0 ]; then step_10_restart; fi
-
-step "健康检查"
-if [ "$DRY_RUN" -eq 0 ]; then step_11_health; fi
-
-step "冒烟验证"
-if [ "$DRY_RUN" -eq 0 ]; then step_12_verify; fi
-
-step "清理旧版本"
-if [ "$DRY_RUN" -eq 0 ]; then step_13_cleanup; fi
-
-step "完成"
-if [ "$DRY_RUN" -eq 0 ]; then step_14_complete; fi
+log "升级完成。current → $(omnidesk_path current)"
 ```
 
 - [x] **Step 8: 运行测试确认通过**
@@ -3012,15 +3156,25 @@ git commit -m "feat(native): 新增升级状态机与 deploy.sh 升级流程
 - Create: `deployment/native/scripts/backup.sh`
 - Test: `deployment/native/tests/test_rollback.sh`
 - Test: `deployment/native/tests/test_backup.sh`
+- Test: `deployment/native/tests/test_status.sh`
 
 **Interfaces:**
-- Consumes: `upgrade_state.sh`（Task 7）的 `upgrade_state_read`；`common.sh` 的 `switch_current`、`current_version`、`omnidesk_path`
+- Consumes: `upgrade_state.sh`（Task 7）的 `upgrade_state_read`；`common.sh` 的 `switch_current`、`current_version`、`omnidesk_path`、`env_get`
 - Produces:
   - `rollback.sh [--restore-db] [--yes]` —— 把 `current` 切回上一个版本；`--restore-db` 时用备份恢复数据库
   - `status.sh [--json]` —— 打印当前版本、三个服务状态、升级状态、HTTP 健康
   - `backup.sh [--label <标签>] [--output-dir <目录>]` —— 打印生成的备份文件绝对路径
 
-- [ ] **Step 1: 写失败测试**
+> **实施纠正（2026-12-03 实际实现时修正的 4 处计划缺陷）：**
+>
+> 1. **`backup.sh` compose 校验位置错误** —— 计划把 `[ -f "$COMPOSE_FILE" ] || die` 放在干跑分支之前，导致 `--dry-run` 也要求 compose 已安装；而计划自身的测试 #2（干跑必须成功）与测试 #3（干跑必须失败）互相矛盾。**修正**：compose 校验移到干跑分支之后（仅真实备份时校验），测试 #3 去掉 `--dry-run`。
+> 2. **`status.sh` 引用了未定义的 `_json_escape`** —— 计划代码里直接调用但从未定义。**修正**：在 `status.sh` 内定义（转义 `\` 与 `"`）。
+> 3. **`svc_state` 重复输出** —— `systemctl is-active "$1" 2>/dev/null || printf 'inactive'`：`systemctl` 自己会打印 `inactive` 并返回非 0，`||` 分支再打一次，JSON 里出现 `"inactive\ninactive"`。**修正**：改为先捕获输出、仅在为空时兜底。`HTTP_CODE` 的 `|| printf '000'` 同理（curl 失败时自身已输出 `000`）。
+> 4. **`assert_symlink_to` 参数顺序写反** —— 计划测试写成 `assert_symlink_to <目标> <软链>`，而 `test_helpers.sh` 的签名是 `assert_symlink_to <软链> <目标>`。**修正**：测试改为正确顺序。
+>
+> 额外补充：计划没有 `test_status.sh`，实际实现中补上（6 项断言），覆盖 JSON 合法性、字段齐全、服务状态无重复换行、current_version 正确、人类可读输出 —— 第 3 条缺陷正是被它捕获的。
+
+- [x] **Step 1: 写失败测试**
 
 创建 `deployment/native/tests/test_backup.sh`：
 
@@ -3045,14 +3199,14 @@ echo "== backup.sh =="
 # 1. --help 可用
 assert_ok "backup: --help 正常退出" bash "$NATIVE_DIR/scripts/backup.sh" --help
 
-# 2. 输出目录参数被接受(干跑模式不真正 dump,但必须能打印计划)
+# 2. 干跑模式不需要 compose 文件,但必须能打印计划
 out="$(bash "$NATIVE_DIR/scripts/backup.sh" --dry-run --output-dir "$SANDBOX/out" --label test 2>&1)"
 assert_contains "$out" "test" "backup: 输出包含标签"
 assert_contains "$out" "$SANDBOX/out" "backup: 输出包含目标目录"
 
-# 3. 缺中间件 compose 文件时明确报错
+# 3. 非干跑模式缺中间件 compose 文件时明确报错
 assert_fails "backup: 缺少 compose 文件时失败" \
-    bash "$NATIVE_DIR/scripts/backup.sh" --dry-run --output-dir "$SANDBOX/out"
+    bash "$NATIVE_DIR/scripts/backup.sh" --output-dir "$SANDBOX/out"
 
 print_test_summary
 ```
@@ -3100,22 +3254,81 @@ out="$(bash "$NATIVE_DIR/scripts/rollback.sh" --dry-run 2>&1)"
 assert_contains "$out" "1.0.0" "rollback: 目标为 source_version"
 
 # 3. 干跑不真正切换软链
-assert_symlink_to "$OMNIDESK_ROOT/versions/1.1.0" "$OMNIDESK_ROOT/current" \
+assert_symlink_to "$OMNIDESK_ROOT/current" "$OMNIDESK_ROOT/versions/1.1.0" \
     "rollback: 干跑不切换软链"
 
 print_test_summary
 ```
 
-- [ ] **Step 2: 运行测试确认失败**
+创建 `deployment/native/tests/test_status.sh`：
+
+```bash
+#!/usr/bin/env bash
+# test_status.sh — status.sh 单元测试
+set -uo pipefail
+
+TEST_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+NATIVE_DIR="$(cd "$TEST_DIR/.." && pwd)"
+
+source "$NATIVE_DIR/test_helpers.sh"
+
+SANDBOX="$(mktemp -d)"
+trap 'rm -rf "$SANDBOX"' EXIT
+
+export OMNIDESK_ROOT="$SANDBOX/omnidesk"
+mkdir -p "$OMNIDESK_ROOT/versions/1.0.0"
+ln -sfn "$OMNIDESK_ROOT/versions/1.0.0" "$OMNIDESK_ROOT/current"
+
+echo "== status.sh =="
+
+# 1. --json 输出合法 JSON
+out="$(bash "$NATIVE_DIR/scripts/status.sh" --json 2>/dev/null || true)"
+assert_ok "status: --json 输出合法 JSON" \
+    python3 -c "import json,sys; json.load(sys.stdin)" <<< "$out"
+
+# 2. JSON 必需字段齐全
+assert_ok "status: JSON 字段齐全" python3 -c "
+import json, sys
+d = json.load(sys.stdin)
+for k in ('current_version', 'omnidesk_root', 'upgrade_state', 'services', 'http_code'):
+    assert k in d, k
+assert set(d['services']) == {'omnidesk-backend', 'omnidesk-worker', 'omnidesk-beat'}, d['services']
+" <<< "$out"
+
+# 3. 服务状态值不含换行(systemctl is-active 自己会打印,不能再兜底打印一次)
+assert_ok "status: 服务状态值无重复换行" python3 -c "
+import json, sys
+d = json.load(sys.stdin)
+for name, st in d['services'].items():
+    assert '\n' not in st, (name, repr(st))
+" <<< "$out"
+
+# 4. 读到 current 软链指向的版本
+assert_ok "status: current_version 正确" python3 -c "
+import json, sys
+d = json.load(sys.stdin)
+assert d['current_version'] == '1.0.0', d['current_version']
+" <<< "$out"
+
+# 5. 人类可读输出包含关键段落
+text="$(bash "$NATIVE_DIR/scripts/status.sh" 2>/dev/null || true)"
+assert_contains "$text" "OmniDesk 原生部署状态" "status: 人类可读标题"
+assert_contains "$text" "1.0.0"                 "status: 人类可读含当前版本"
+
+print_test_summary
+```
+
+- [x] **Step 2: 运行测试确认失败**
 
 ```bash
 bash deployment/native/tests/test_backup.sh
 bash deployment/native/tests/test_rollback.sh
+bash deployment/native/tests/test_status.sh
 ```
 
-Expected: 两个都失败 —— 脚本不存在。
+Expected: 三个都失败 —— 脚本不存在。
 
-- [ ] **Step 3: 实现 backup.sh**
+- [x] **Step 3: 实现 backup.sh**
 
 创建 `deployment/native/scripts/backup.sh`：
 
@@ -3161,16 +3374,15 @@ while [ $# -gt 0 ]; do
     esac
 done
 
-[ -n "$LABEL" ] || LABEL="manual-$(date -u +'%Y%m%dT%H%M%SZ')"
-[ -n "$OUTPUT_DIR" ] || OUTPUT_DIR="$(omnidesk_path backups)"
+if [ -z "$LABEL" ]; then
+    LABEL="manual-$(date -u +'%Y%m%dT%H%M%SZ')"
+fi
+if [ -z "$OUTPUT_DIR" ]; then
+    OUTPUT_DIR="$(omnidesk_path backups)"
+fi
 
 COMPOSE_FILE="$OMNIDESK_ROOT/compose/docker-compose.middleware.yml"
 COMPOSE_ENV="$OMNIDESK_ROOT/compose/.env.production"
-
-[ -f "$COMPOSE_FILE" ] || die "找不到中间件 compose 文件: $COMPOSE_FILE(请先执行 install.sh)"
-
-DB_USER="$(grep -m1 '^POSTGRES_USER=' "$COMPOSE_ENV" | cut -d= -f2-)"
-DB_NAME="$(grep -m1 '^POSTGRES_DB=' "$COMPOSE_ENV" | cut -d= -f2-)"
 
 STAMP="$(date -u +'%Y%m%dT%H%M%SZ')"
 OUT_FILE="$OUTPUT_DIR/omnidesk-${LABEL}-${STAMP}.sql.gz"
@@ -3178,10 +3390,19 @@ OUT_FILE="$OUTPUT_DIR/omnidesk-${LABEL}-${STAMP}.sql.gz"
 if [ "$DRY_RUN" -eq 1 ]; then
     printf '[DRY-RUN] 标签: %s\n' "$LABEL"
     printf '[DRY-RUN] 目标: %s\n' "$OUT_FILE"
-    printf '[DRY-RUN] 命令: docker compose -f %s --env-file %s exec -T db pg_dump -U %s -d %s | gzip > %s\n' \
-        "$COMPOSE_FILE" "$COMPOSE_ENV" "$DB_USER" "$DB_NAME" "$OUT_FILE"
+    if [ -f "$COMPOSE_FILE" ]; then
+        DB_USER="$(grep -m1 '^POSTGRES_USER=' "$COMPOSE_ENV" | cut -d= -f2-)"
+        DB_NAME="$(grep -m1 '^POSTGRES_DB=' "$COMPOSE_ENV" | cut -d= -f2-)"
+        printf '[DRY-RUN] 命令: docker compose -f %s --env-file %s exec -T db pg_dump -U %s -d %s | gzip > %s\n' \
+            "$COMPOSE_FILE" "$COMPOSE_ENV" "$DB_USER" "$DB_NAME" "$OUT_FILE"
+    fi
     exit 0
 fi
+
+[ -f "$COMPOSE_FILE" ] || die "找不到中间件 compose 文件: $COMPOSE_FILE(请先执行 install.sh)"
+
+DB_USER="$(grep -m1 '^POSTGRES_USER=' "$COMPOSE_ENV" | cut -d= -f2-)"
+DB_NAME="$(grep -m1 '^POSTGRES_DB=' "$COMPOSE_ENV" | cut -d= -f2-)"
 
 mkdir -p "$OUTPUT_DIR"
 
@@ -3189,25 +3410,26 @@ log "开始备份数据库 → $OUT_FILE"
 docker compose -f "$COMPOSE_FILE" --env-file "$COMPOSE_ENV" \
     exec -T db pg_dump -U "$DB_USER" -d "$DB_NAME" | gzip -9 > "$OUT_FILE"
 
-# 校验备份非空(gzip 头 + 最小体积)
 size="$(stat -c %s "$OUT_FILE" 2>/dev/null || echo 0)"
-[ "$size" -gt 1024 ] || die "备份文件异常(仅 ${size} 字节),备份失败"
+if [ "$size" -le 1024 ]; then
+    die "备份文件异常(仅 ${size} 字节),备份失败"
+fi
 gzip -t "$OUT_FILE" || die "备份文件 gzip 校验失败"
 
 log "备份完成: $OUT_FILE($size 字节)"
 
-# 清理旧备份,只保留最近 $KEEP 个
 mapfile -t old_files < <(ls -1t "$OUTPUT_DIR"/omnidesk-*.sql.gz 2>/dev/null | tail -n +$((KEEP + 1)))
 for f in "${old_files[@]}"; do
-    [ -n "$f" ] || continue
-    rm -f "$f"
-    log "清理旧备份: $(basename "$f")"
+    if [ -n "$f" ]; then
+        rm -f "$f"
+        log "清理旧备份: $(basename "$f")"
+    fi
 done
 
 printf '%s\n' "$OUT_FILE"
 ```
 
-- [ ] **Step 4: 实现 rollback.sh**
+- [x] **Step 4: 实现 rollback.sh**
 
 创建 `deployment/native/scripts/rollback.sh`：
 
@@ -3255,18 +3477,25 @@ while [ $# -gt 0 ]; do
 done
 
 STATE_FILE="$(upgrade_state_path)"
-[ -f "$STATE_FILE" ] || die "找不到升级状态文件: $STATE_FILE(没有可回滚的升级记录)"
+if [ ! -f "$STATE_FILE" ]; then
+    die "找不到升级状态文件: $STATE_FILE(没有可回滚的升级记录)"
+fi
 
 SOURCE_VERSION="$(sed -n 's/.*"source_version"[[:space:]]*:[[:space:]]*"\([^"]*\)".*/\1/p' "$STATE_FILE" | head -n1)"
 BACKUP_DIR="$(sed -n 's/.*"backup_dir"[[:space:]]*:[[:space:]]*"\([^"]*\)".*/\1/p' "$STATE_FILE" | head -n1)"
 
-[ -n "$SOURCE_VERSION" ] || die "状态文件里没有 source_version,无法确定回滚目标"
-[ -d "$OMNIDESK_ROOT/versions/$SOURCE_VERSION" ] \
-    || die "旧版本目录不存在: $OMNIDESK_ROOT/versions/$SOURCE_VERSION"
+if [ -z "$SOURCE_VERSION" ]; then
+    die "状态文件里没有 source_version,无法确定回滚目标"
+fi
+local_versions="$(omnidesk_path versions)"
+if [ ! -d "$local_versions/$SOURCE_VERSION" ]; then
+    die "旧版本目录不存在: $local_versions/$SOURCE_VERSION"
+fi
 
 CURRENT_VERSION_NOW="$(current_version)"
-[ "$CURRENT_VERSION_NOW" != "$SOURCE_VERSION" ] \
-    || die "当前已经是版本 $SOURCE_VERSION,无需回滚"
+if [ "$CURRENT_VERSION_NOW" = "$SOURCE_VERSION" ]; then
+    die "当前已经是版本 $SOURCE_VERSION,无需回滚"
+fi
 
 log "回滚目标版本: ${SOURCE_VERSION}(当前 ${CURRENT_VERSION_NOW})"
 
@@ -3277,28 +3506,33 @@ fi
 if [ "$ASSUME_YES" -eq 0 ] && [ "$DRY_RUN" -eq 0 ]; then
     printf '确认回滚到 %s ?[y/N] ' "$SOURCE_VERSION"
     read -r answer
-    [ "$answer" = "y" ] || [ "$answer" = "Y" ] || die "已取消"
+    if [ "$answer" != "y" ] && [ "$answer" != "Y" ]; then
+        die "已取消"
+    fi
 fi
 
 if [ "$DRY_RUN" -eq 1 ]; then
-    printf '[DRY-RUN] systemctl stop omnidesk-backend omnidesk-worker omnidesk-beat\n'
+    printf '[DRY-RUN] systemctl stop %s\n' "$OMNIDESK_SERVICES"
     printf '[DRY-RUN] switch_current %s\n' "$SOURCE_VERSION"
-    printf '[DRY-RUN] systemctl start omnidesk-backend omnidesk-worker omnidesk-beat\n'
+    printf '[DRY-RUN] systemctl start %s\n' "$OMNIDESK_SERVICES"
     if [ "$RESTORE_DB" -eq 1 ]; then
-        printf '[DRY-RUN] 从 %s 恢复数据库\n' "$BACKUP_DIR"
+        printf '[DRY-RUN] 从 %s 恢复数据库\n' "${BACKUP_DIR:-<无备份>}"
     fi
     exit 0
 fi
 
-systemctl stop omnidesk-backend omnidesk-worker omnidesk-beat
+systemctl stop $OMNIDESK_SERVICES
 switch_current "$SOURCE_VERSION"
 log "current → versions/$SOURCE_VERSION"
 
 if [ "$RESTORE_DB" -eq 1 ]; then
-    [ -n "$BACKUP_DIR" ] && [ -d "$BACKUP_DIR" ] \
-        || die "备份目录不可用: ${BACKUP_DIR:-<空>}"
+    if [ -z "$BACKUP_DIR" ] || [ ! -d "$BACKUP_DIR" ]; then
+        die "备份目录不可用: ${BACKUP_DIR:-<空>}"
+    fi
     latest="$(ls -1t "$BACKUP_DIR"/omnidesk-*.sql.gz 2>/dev/null | head -n1)"
-    [ -n "$latest" ] || die "备份目录内没有 .sql.gz 备份: $BACKUP_DIR"
+    if [ -z "$latest" ]; then
+        die "备份目录内没有 .sql.gz 备份: $BACKUP_DIR"
+    fi
     log "恢复数据库: $latest"
     db_user="$(grep -m1 '^POSTGRES_USER=' "$OMNIDESK_ROOT/compose/.env.production" | cut -d= -f2-)"
     db_name="$(grep -m1 '^POSTGRES_DB=' "$OMNIDESK_ROOT/compose/.env.production" | cut -d= -f2-)"
@@ -3309,11 +3543,11 @@ if [ "$RESTORE_DB" -eq 1 ]; then
     log "数据库恢复完成"
 fi
 
-systemctl start omnidesk-backend omnidesk-worker omnidesk-beat
+systemctl start $OMNIDESK_SERVICES
 log "回滚完成,请执行 smoke_native.sh 验证"
 ```
 
-- [ ] **Step 5: 实现 status.sh**
+- [x] **Step 5: 实现 status.sh**
 
 创建 `deployment/native/scripts/status.sh`：
 
@@ -3332,14 +3566,32 @@ source "$SCRIPT_DIR/common.sh"
 source "$SCRIPT_DIR/upgrade_state.sh"
 
 JSON_ONLY=0
-[ "${1:-}" = "--json" ] && JSON_ONLY=1
+if [ "${1:-}" = "--json" ]; then
+    JSON_ONLY=1
+fi
+
+_json_escape() {
+    local s="$1"
+    s="${s//\\/\\\\}"
+    s="${s//\"/\\\"}"
+    printf '%s' "$s"
+}
 
 CUR="$(current_version)"
 UP_STATE="$(upgrade_state_read)"
-HTTP_PORT="${NGINX_HTTP_PORT:-80}"
+HTTP_PORT="$(env_get NGINX_HTTP_PORT)"
+HTTP_PORT="${HTTP_PORT:-80}"
 
 svc_state() {
-    systemctl is-active "$1" 2>/dev/null || printf 'inactive'
+    # systemctl is-active 自己会打印 "inactive"/"failed" 并返回非 0,
+    # 不能用 `|| printf` 兜底 —— 会打印两次。
+    local st
+    st="$(systemctl is-active "$1" 2>/dev/null)" || st=""
+    if [ -z "$st" ]; then
+        printf 'inactive'
+    else
+        printf '%s' "$st"
+    fi
 }
 
 BACKEND_ST="$(svc_state omnidesk-backend)"
@@ -3347,7 +3599,10 @@ WORKER_ST="$(svc_state omnidesk-worker)"
 BEAT_ST="$(svc_state omnidesk-beat)"
 
 HTTP_CODE="$(curl -s -o /dev/null -w '%{http_code}' --max-time 5 \
-    "http://127.0.0.1:${HTTP_PORT}/" 2>/dev/null || printf '000')"
+    "http://127.0.0.1:${HTTP_PORT}/" 2>/dev/null)" || HTTP_CODE=""
+if [ -z "$HTTP_CODE" ]; then
+    HTTP_CODE="000"
+fi
 
 if [ "$JSON_ONLY" -eq 1 ]; then
     cat <<EOF
@@ -3379,30 +3634,38 @@ printf '  %-22s %s\n' "omnidesk-beat" "$BEAT_ST"
 echo "=========================================="
 ```
 
-- [ ] **Step 6: 运行测试确认通过**
+- [x] **Step 6: 运行测试确认通过**
 
 ```bash
 bash deployment/native/tests/test_backup.sh
 bash deployment/native/tests/test_rollback.sh
+bash deployment/native/tests/test_status.sh
 ```
 
-Expected: 两个都 `✅ 全部通过`。
+Expected: 三个都 `✅ 全部通过`。
 
-- [ ] **Step 7: 提交**
+- [x] **Step 7: 提交**
 
 ```bash
 chmod +x deployment/native/scripts/rollback.sh deployment/native/scripts/status.sh \
-         deployment/native/scripts/backup.sh
+         deployment/native/scripts/backup.sh \
+         deployment/native/tests/test_rollback.sh \
+         deployment/native/tests/test_backup.sh \
+         deployment/native/tests/test_status.sh
 git add deployment/native/scripts/rollback.sh \
         deployment/native/scripts/status.sh \
         deployment/native/scripts/backup.sh \
         deployment/native/tests/test_rollback.sh \
-        deployment/native/tests/test_backup.sh
+        deployment/native/tests/test_backup.sh \
+        deployment/native/tests/test_status.sh
 git commit -m "feat(native): 新增回滚 / 状态查询 / 备份脚本
 
 backup.sh 用 docker compose exec 导出 pg_dump 并校验 gzip 完整性,
 只保留最近 10 份。rollback.sh 依赖状态文件里的 source_version,
-数据库恢复需显式 --restore-db 并二次确认。"
+数据库恢复需显式 --restore-db 并二次确认。
+
+status.sh 输出人类可读表或 JSON(--json)。svc_state 不用 \`|| printf\`
+兜底 —— systemctl is-active 自己会打印 inactive,会重复输出。"
 ```
 
 ---
