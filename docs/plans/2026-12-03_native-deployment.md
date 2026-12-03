@@ -3694,7 +3694,15 @@ status.sh 输出人类可读表或 JSON(--json)。svc_state 不用 \`|| printf\`
 | S07 | Postgres | `pg_isready` 成功 |
 | S08 | Redis | `redis-cli ping` 返回 PONG |
 
-- [ ] **Step 1: 写失败测试**
+> **实施纠正（2026-12-03 实际实现时修正的 3 处计划缺陷）：**
+>
+> 1. **`http_code` 重复输出 `000`** —— 计划写 `curl ... || printf '000'`：curl 连不上时自身已输出 `000` 并返回非 0，`||` 分支再打一次，得到 `000000`，导致 S02/S04/S05 全部误判。**修正**：改为先捕获输出、仅在为空时兜底（与 Task 8 `status.sh` 同一类缺陷）。
+> 2. **HTTP 端口读的是裸环境变量** —— 计划用 `HTTP_PORT="${NGINX_HTTP_PORT:-80}"`，绕过了 `common.sh` 的 `env_get`，读不到 `/opt/omnidesk/shared/env/omnidesk.env` 里渲染后的值。**修正**：改为 `env_get NGINX_HTTP_PORT`，回退到 `${NGINX_HTTP_PORT:-80}`（与 `status.sh` / `install.sh` 一致）。
+> 3. **`[ "${1:-}" = "--json" ] && JSON_ONLY=1` 用法不一致** —— 在 `set -uo pipefail` 下，最后一行判断为假会让脚本以非 0 退出。**修正**：改为显式 `if` 块（与 `status.sh` 一致）。
+>
+> 额外补充：`install.sh` 步骤 12 与 `deploy.sh` 步骤 12 早在 Task 6/7 就已引用 `smoke_native.sh`，但当时脚本尚不存在，两处会走「脚本不存在 → 跳过冒烟」的兜底分支。本任务交付脚本后，这两处会真正执行冒烟；`install.sh` 另提供 `--skip-smoke` 显式跳过。
+
+- [x] **Step 1: 写失败测试**
 
 创建 `deployment/native/tests/test_smoke.sh`：
 
@@ -3752,7 +3760,7 @@ assert s01['state'] == 'pass', s01
 print_test_summary
 ```
 
-- [ ] **Step 2: 运行测试确认失败**
+- [x] **Step 2: 运行测试确认失败**
 
 ```bash
 bash deployment/native/tests/test_smoke.sh
@@ -3760,7 +3768,7 @@ bash deployment/native/tests/test_smoke.sh
 
 Expected: 失败 —— `smoke_native.sh` 不存在。
 
-- [ ] **Step 3: 实现 smoke_native.sh**
+- [x] **Step 3: 实现 smoke_native.sh**
 
 创建 `deployment/native/scripts/smoke_native.sh`：
 
@@ -3779,9 +3787,12 @@ SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 source "$SCRIPT_DIR/common.sh"
 
 JSON_ONLY=0
-[ "${1:-}" = "--json" ] && JSON_ONLY=1
+if [ "${1:-}" = "--json" ]; then
+    JSON_ONLY=1
+fi
 
-HTTP_PORT="${NGINX_HTTP_PORT:-80}"
+HTTP_PORT="$(env_get NGINX_HTTP_PORT)"
+HTTP_PORT="${HTTP_PORT:-${NGINX_HTTP_PORT:-80}}"
 BACKEND_PORT="${BACKEND_PORT:-8000}"
 
 SMOKE_IDS=()
@@ -3811,7 +3822,14 @@ _json_escape() {
 }
 
 http_code() {
-    curl -s -o /dev/null -w '%{http_code}' --max-time 10 "$1" 2>/dev/null || printf '000'
+    # curl 连不上时自己就会输出 000 再返回非 0,不能用 `|| printf` 兜底
+    local code
+    code="$(curl -s -o /dev/null -w '%{http_code}' --max-time 10 "$1" 2>/dev/null)" || code=""
+    if [ -z "$code" ]; then
+        printf '000'
+    else
+        printf '%s' "$code"
+    fi
 }
 
 http_body() {
@@ -3936,7 +3954,7 @@ fi
 exit 0
 ```
 
-- [ ] **Step 4: 运行测试确认通过**
+- [x] **Step 4: 运行测试确认通过**
 
 ```bash
 bash deployment/native/tests/test_smoke.sh
@@ -3944,7 +3962,7 @@ bash deployment/native/tests/test_smoke.sh
 
 Expected: `✅ 全部通过 (N 项断言)`。
 
-- [ ] **Step 5: 提交**
+- [x] **Step 5: 提交**
 
 ```bash
 chmod +x deployment/native/scripts/smoke_native.sh
