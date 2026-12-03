@@ -4356,7 +4356,19 @@ wheelhouse 与 npm 缓存随包分发,保证离线安装。"
 - Consumes: `common.sh`、`compose/docker-compose.middleware.yml`、`env/native.env.template`
 - Produces: `dev.sh [--backend-only] [--worker-only] [--port <端口>]` —— 不动 systemd，前台跑应用层，方便现场改完源码立刻验证
 
-- [ ] **Step 1: 写失败测试**
+> **实施纠正（2026-12-03 实际实现时修正的 7 处计划缺陷）：**
+>
+> 1. **`--dry-run` 被存在性检查挡住** —— 计划把「后端目录 / venv 解释器不存在则 die」排在 `--dry-run` 分支之前,未安装部署的机器上 `--dry-run` 会直接退出,跟计划自己的测试 #2(干跑须打印 gunicorn / celery)冲突。**修正**:把 dry-run 分支提到存在性检查之前,干跑只描述将要执行的命令。
+> 2. **用 `set -a; . env` 载入环境变量会被二次解析** —— 计划用 source 载入 `shared/env/omnidesk.env`,值里的 `$`、空格、`<>` 会被 shell 当语法处理(`common.sh` 的 `env_get` 正是因为这个才不 source)。**修正**:逐行解析后 `export "$key=$value"`,值原样保留、零展开。
+> 3. **`--port` 缺值时未定义变量** —— 计划 `shift 2` 未检查 `$2` 是否存在,`set -u` 下直接报 unbound variable。**修正**:显式检查参数个数,缺失时报错退出 1。
+> 4. **`--backend-only` 与 `--worker-only` 同时传入时静默取前者** —— 计划里两个布尔量独立判断,同时传入时 `if/elif` 走 backend 分支,用户以为两个都跑了。**修正**:改为互斥校验,同时传入报错退出 1。
+> 5. **解释器路径硬编码** —— 计划写死 `$OMNIDESK_ROOT/shared/venv/bin/python`,绕开了 `common.sh` 的 `omnidesk_path`。**修正**:统一用 `omnidesk_path venv` / `current` / `env` / `runtime` 解析,测试用 `OMNIDESK_ROOT` 指向沙箱即可覆盖。
+> 6. **端口未做数字校验** —— `--port abc` 会拼出非法 bind 地址。**修正**:参数解析后校验端口为纯数字。
+> 7. **三进程并发没有退出清理** —— 计划 `run_backend & run_worker & run_beat & wait`,Ctrl-C 后子进程残留。**修正**:记录子进程 PID,`INT`/`TERM` trap 里逐个 kill。
+>
+> 额外补充:干跑输出额外打印「工作目录 / 解释器 / 环境文件」三行,便于确认路径解析是否正确;`--backend-only` / `--worker-only` 的干跑输出只含对应进程,测试据此断言互斥。测试共 15 项断言。
+
+- [x] **Step 1: 写失败测试**
 
 创建 `deployment/native/tests/test_dev.sh`：
 
@@ -4370,18 +4382,56 @@ NATIVE_DIR="$(cd "$TEST_DIR/.." && pwd)"
 
 source "$NATIVE_DIR/test_helpers.sh"
 
+SANDBOX="$(mktemp -d)"
+trap 'rm -rf "$SANDBOX"' EXIT
+
 echo "== dev.sh =="
 
+# 1. --help 可用
 assert_ok "dev: --help 正常退出" bash "$NATIVE_DIR/scripts/dev.sh" --help
 
+# 2. 干跑输出包含三条命令
 out="$(bash "$NATIVE_DIR/scripts/dev.sh" --dry-run 2>&1)"
 assert_contains "$out" "gunicorn" "dev: 干跑输出包含 gunicorn"
 assert_contains "$out" "celery" "dev: 干跑输出包含 celery"
+assert_contains "$out" "worker" "dev: 干跑输出包含 worker"
+assert_contains "$out" "beat" "dev: 干跑输出包含 beat"
+
+# 3. --backend-only 只出 gunicorn
+out_be="$(bash "$NATIVE_DIR/scripts/dev.sh" --dry-run --backend-only 2>&1)"
+assert_contains "$out_be" "gunicorn" "dev: backend-only 输出 gunicorn"
+assert_not_contains "$out_be" "celery" "dev: backend-only 不输出 celery"
+
+# 4. --worker-only 只出 worker
+out_wo="$(bash "$NATIVE_DIR/scripts/dev.sh" --dry-run --worker-only 2>&1)"
+assert_contains "$out_wo" "worker" "dev: worker-only 输出 worker"
+assert_not_contains "$out_wo" "gunicorn" "dev: worker-only 不输出 gunicorn"
+
+# 5. --port 生效
+out_p="$(bash "$NATIVE_DIR/scripts/dev.sh" --dry-run --port 9123 2>&1)"
+assert_contains "$out_p" "9123" "dev: --port 端口生效"
+
+# 6. 未知参数报错
+assert_fails "dev: 未知参数被拒绝" bash "$NATIVE_DIR/scripts/dev.sh" --nope
+
+# 7. backend-only 与 worker-only 互斥
+assert_fails "dev: backend-only 与 worker-only 互斥" \
+    bash "$NATIVE_DIR/scripts/dev.sh" --dry-run --backend-only --worker-only
+
+# 8. --port 缺值报错
+assert_fails "dev: --port 缺值被拒绝" bash "$NATIVE_DIR/scripts/dev.sh" --dry-run --port
+
+# 9. 路径按 OMNIDESK_ROOT 解析
+mkdir -p "$SANDBOX/versions/1.0.0/backend"
+ln -sfn "$SANDBOX/versions/1.0.0" "$SANDBOX/current"
+out_root="$(OMNIDESK_ROOT="$SANDBOX" bash "$NATIVE_DIR/scripts/dev.sh" --dry-run 2>&1)"
+assert_contains "$out_root" "$SANDBOX/current/backend" "dev: 干跑按 OMNIDESK_ROOT 解析后端目录"
+assert_contains "$out_root" "$SANDBOX/shared/venv/bin/python" "dev: 干跑按 OMNIDESK_ROOT 解析解释器"
 
 print_test_summary
 ```
 
-- [ ] **Step 2: 运行测试确认失败**
+- [x] **Step 2: 运行测试确认失败**
 
 ```bash
 bash deployment/native/tests/test_dev.sh
@@ -4389,7 +4439,7 @@ bash deployment/native/tests/test_dev.sh
 
 Expected: 失败 —— `dev.sh` 不存在。
 
-- [ ] **Step 3: 实现 dev.sh**
+- [x] **Step 3: 实现 dev.sh**
 
 创建 `deployment/native/scripts/dev.sh`：
 
@@ -4398,6 +4448,7 @@ Expected: 失败 —— `dev.sh` 不存在。
 # dev.sh — 现场调试:不动 systemd,前台跑应用层
 #
 # 用途:部署后改完源码,先用本脚本验证,确认无误再 systemctl restart。
+# 与 systemd 实例互不影响,但共用同一份代码目录与数据库。
 #
 # 用法:
 #   bash dev.sh [--backend-only] [--worker-only] [--port <端口>] [--dry-run]
@@ -4408,7 +4459,7 @@ SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 # shellcheck source=common.sh
 source "$SCRIPT_DIR/common.sh"
 
-PORT="${BACKEND_PORT:-8000}"
+PORT=8000
 BACKEND_ONLY=0
 WORKER_ONLY=0
 DRY_RUN=0
@@ -4421,6 +4472,7 @@ usage() {
   --worker-only   只跑 Celery worker
   --port <端口>   后端监听端口(默认 8000)
   --dry-run       只打印将要执行的命令
+  -h, --help      显示本帮助
 USAGE
 }
 
@@ -4428,66 +4480,134 @@ while [ $# -gt 0 ]; do
     case "$1" in
         --backend-only) BACKEND_ONLY=1; shift ;;
         --worker-only)  WORKER_ONLY=1; shift ;;
-        --port)         PORT="$2"; shift 2 ;;
+        --port)
+            if [ "$#" -lt 2 ]; then
+                printf '[ERROR] --port 需要一个端口值\n' >&2
+                exit 1
+            fi
+            PORT="$2"; shift 2 ;;
         --dry-run)      DRY_RUN=1; shift ;;
         -h|--help)      usage; exit 0 ;;
-        *) echo "[ERROR] 未知参数: $1" >&2; usage >&2; exit 1 ;;
+        *) printf '[ERROR] 未知参数: %s\n' "$1" >&2; usage >&2; exit 1 ;;
     esac
 done
 
+if [ "$BACKEND_ONLY" -eq 1 ] && [ "$WORKER_ONLY" -eq 1 ]; then
+    printf '[ERROR] --backend-only 与 --worker-only 互斥\n' >&2
+    exit 1
+fi
+
+case "$PORT" in
+    ''|*[!0-9]*) printf '[ERROR] 非法端口: %s\n' "$PORT" >&2; exit 1 ;;
+esac
+
 BACKEND_DIR="$(omnidesk_path current)/backend"
-VENV_PY="$OMNIDESK_ROOT/shared/venv/bin/python"
+VENV_PY="$(omnidesk_path venv)/bin/python"
+ENV_FILE="$(omnidesk_path env)"
+RUNTIME_DIR="$(omnidesk_path runtime)"
+
+# 干跑:只描述将要执行的命令,不要求目标机已安装部署
+if [ "$DRY_RUN" -eq 1 ]; then
+    printf '[DRY-RUN] 工作目录: %s\n' "$BACKEND_DIR"
+    printf '[DRY-RUN] 解释器: %s\n' "$VENV_PY"
+    printf '[DRY-RUN] 环境文件: %s\n' "$ENV_FILE"
+    if [ "$BACKEND_ONLY" -eq 1 ]; then
+        printf '[DRY-RUN] gunicorn omni_desk_backend.wsgi:application --bind 127.0.0.1:%s --reload --timeout 120\n' \
+            "$PORT"
+    elif [ "$WORKER_ONLY" -eq 1 ]; then
+        printf '[DRY-RUN] celery -A omni_desk_backend worker -l info --concurrency=2\n'
+    else
+        printf '[DRY-RUN] gunicorn omni_desk_backend.wsgi:application --bind 127.0.0.1:%s --reload --timeout 120\n' \
+            "$PORT"
+        printf '[DRY-RUN] celery -A omni_desk_backend worker -l info --concurrency=2\n'
+        printf '[DRY-RUN] celery -A omni_desk_backend beat -l info --schedule=%s/celerybeat-schedule\n' \
+            "$RUNTIME_DIR"
+    fi
+    exit 0
+fi
 
 [ -d "$BACKEND_DIR" ] || die "找不到后端目录: $BACKEND_DIR(先执行 install.sh)"
-[ -x "$VENV_PY" ] || die "找不到虚拟环境解释器: $VENV_PY"
+[ -x "$VENV_PY" ] || die "找不到虚拟环境解释器: $VENV_PY(先执行 install.sh)"
+
+# 载入已渲染的 systemd env。
+# 逐行 export 而不是 `set -a; . file`:值里的 $ 与空格不会被二次解析。
+load_env_file() {
+    local file="$1" line key value
+    [ -f "$file" ] || return 0
+    while IFS= read -r line || [ -n "$line" ]; do
+        line="${line%%#*}"
+        case "$line" in
+            *=*) ;;
+            *) continue ;;
+        esac
+        key="${line%%=*}"
+        value="${line#*=}"
+        # 去掉 key/value 两侧空白
+        key="${key#"${key%%[![:space:]]*}"}"
+        key="${key%"${key##*[![:space:]]}"}"
+        value="${value#"${value%%[![:space:]]*}"}"
+        value="${value%"${value##*[![:space:]]}"}"
+        case "$key" in
+            [A-Za-z_]* ) ;;
+            * ) continue ;;
+        esac
+        export "$key=$value"
+    done < "$file"
+}
+
+load_env_file "$ENV_FILE"
 
 export DJANGO_SETTINGS_MODULE="${DJANGO_SETTINGS_MODULE:-omni_desk_backend.settings.production}"
+export PYTHONUNBUFFERED=1
 
-if [ -f "$OMNIDESK_ROOT/shared/env/omnidesk.env" ]; then
-    set -a
-    # shellcheck disable=SC1091
-    . "$OMNIDESK_ROOT/shared/env/omnidesk.env"
-    set +a
+if systemctl is-active --quiet omnidesk-backend 2>/dev/null; then
+    warn "systemd 实例正在运行,端口冲突时先 systemctl stop omnidesk-backend"
 fi
 
 run_backend() {
-    cd "$BACKEND_DIR" || die "无法进入后端目录"
+    cd "$BACKEND_DIR" || die "无法进入后端目录: $BACKEND_DIR"
     exec "$VENV_PY" -m gunicorn omni_desk_backend.wsgi:application \
         --bind "127.0.0.1:$PORT" --reload --timeout 120
 }
 
 run_worker() {
-    cd "$BACKEND_DIR" || die "无法进入后端目录"
+    cd "$BACKEND_DIR" || die "无法进入后端目录: $BACKEND_DIR"
     exec "$VENV_PY" -m celery -A omni_desk_backend worker -l info --concurrency=2
 }
 
 run_beat() {
-    cd "$BACKEND_DIR" || die "无法进入后端目录"
+    cd "$BACKEND_DIR" || die "无法进入后端目录: $BACKEND_DIR"
     exec "$VENV_PY" -m celery -A omni_desk_backend beat -l info \
-        --schedule="$OMNIDESK_ROOT/shared/runtime/celerybeat-schedule"
+        --schedule="$RUNTIME_DIR/celerybeat-schedule"
 }
 
-if [ "$DRY_RUN" -eq 1 ]; then
-    printf '[DRY-RUN] %s -m gunicorn omni_desk_backend.wsgi:application --bind 127.0.0.1:%s\n' \
-        "$VENV_PY" "$PORT"
-    printf '[DRY-RUN] %s -m celery -A omni_desk_backend worker -l info\n' "$VENV_PY"
-    printf '[DRY-RUN] %s -m celery -A omni_desk_backend beat -l info\n' "$VENV_PY"
-    exit 0
-fi
+CHILD_PIDS=""
+cleanup() {
+    local pid
+    for pid in $CHILD_PIDS; do
+        kill "$pid" 2>/dev/null || true
+    done
+}
+trap cleanup INT TERM
+
+start_bg() {
+    "$@" &
+    CHILD_PIDS="$CHILD_PIDS $!"
+}
 
 if [ "$BACKEND_ONLY" -eq 1 ]; then
     run_backend
 elif [ "$WORKER_ONLY" -eq 1 ]; then
     run_worker
 else
-    run_backend &
-    run_worker &
-    run_beat &
+    start_bg run_backend
+    start_bg run_worker
+    start_bg run_beat
     wait
 fi
 ```
 
-- [ ] **Step 4: 运行测试确认通过**
+- [x] **Step 4: 运行测试确认通过**
 
 ```bash
 bash deployment/native/tests/test_dev.sh
@@ -4495,14 +4615,17 @@ bash deployment/native/tests/test_dev.sh
 
 Expected: `✅ 全部通过 (N 项断言)`。
 
-- [ ] **Step 5: 写部署文档**
+- [x] **Step 5: 写部署文档**
 
 创建 `deployment/native/README.md`：
 
-```markdown
+````markdown
 # OmniDesk 原生部署
 
 不依赖 Docker 打包应用层,源码在目标机可直接编辑修改。
+
+中间件(PostgreSQL / Redis / RAGFlow)仍然跑在 Docker 里,但只承担"有状态服务"这一层;
+应用层(backend / worker / beat / frontend)以源码形式落在宿主机,改完重启即生效。
 
 ## 组成
 
@@ -4531,17 +4654,59 @@ Expected: `✅ 全部通过 (N 项断言)`。
 └── scripts/                  本目录脚本
 ```
 
+## 构建离线包(在打包机上)
+
+```bash
+bash deployment/native/build_native_bundle.sh --channel stable --output-dir ./dist
+```
+
+产物:`dist/omnidesk-offline-v<版本>.tar.gz`(stable 无 channel 前缀,其余渠道形如
+`omnidesk-offline-rc-v<版本>.tar.gz`),同目录附 `.sha256` 校验文件。
+包内含前端 `build/` 产物、便携 Python、便携 Node、pip wheelhouse 与 npm 缓存,
+目标机无需联网。
+
+## 安装(在目标机上)
+
+```bash
+tar -xzf omnidesk-offline-v<版本>.tar.gz
+cd omnidesk-offline-v<版本>
+sudo bash scripts/doctor.sh --json          # 先做 12 项环境预检
+sudo bash scripts/install.sh --version <版本>
+```
+
+`install.sh` 依次执行 12 步:预检 → 建骨架 → 解包 → 装运行时 → 渲染 env →
+建数据目录 → 写 systemd unit → 写 nginx 配置 → 起中间件 → 迁移 → 启动 → 冒烟。
+
 ## 常用命令
 
 ```bash
-sudo bash scripts/install.sh --version 1.0.0     # 首次安装
-sudo bash scripts/deploy.sh   --version 1.1.0     # 升级
-sudo bash scripts/rollback.sh                     # 回滚到上一版本
-sudo bash scripts/status.sh                       # 查看状态
-sudo bash scripts/backup.sh                       # 手动备份
-sudo bash scripts/doctor.sh                       # 环境预检
-bash     scripts/smoke_native.sh                  # 冒烟测试
+sudo bash scripts/status.sh                    # 查看状态
+sudo bash scripts/status.sh --json             # JSON 输出
+sudo bash scripts/backup.sh                    # 手动备份
+sudo bash scripts/backup.sh --label pre-upgrade
+sudo bash scripts/rollback.sh                  # 回滚到上一版本
+sudo bash scripts/rollback.sh --restore-db     # 同时恢复数据库
+bash    scripts/smoke_native.sh                # 8 项冒烟测试
+bash    scripts/smoke_native.sh --json         # JSON 输出
 ```
+
+## 升级
+
+把新版本的离线包放到目标机后:
+
+```bash
+sudo bash scripts/deploy.sh --version <新版本> --bundle-dir <离线包目录>
+```
+
+`deploy.sh` 依次执行 14 步,核心顺序不可颠倒:
+
+```
+SWITCH(切 current) → FREEZE(冻结旧目录) → RESTART(重启服务)
+```
+
+先切软链再重启,才能保证服务进程启动时解析到的是新版本。状态写入
+`shared/runtime/upgrade_state.json`;若中途失败停在中间态,`deploy.sh` 会拒绝继续,
+需先执行 `rollback.sh`。
 
 ## 改完源码后如何生效
 
@@ -4550,7 +4715,15 @@ bash     scripts/smoke_native.sh                  # 冒烟测试
 3. 前端:`cd /opt/omnidesk/current/frontend && npm run build`(需要先 `npm ci --offline`)
 4. 验证:`bash scripts/smoke_native.sh`
 
-调试期可以用 `bash scripts/dev.sh` 前台跑,改完即时生效,不影响 systemd 实例。
+调试期可以用 `bash scripts/dev.sh` 前台跑,改完即时生效,不影响 systemd 实例:
+
+```bash
+bash scripts/dev.sh                        # gunicorn + worker + beat
+bash scripts/dev.sh --backend-only         # 只跑后端
+bash scripts/dev.sh --worker-only          # 只跑 Celery worker
+bash scripts/dev.sh --port 8123            # 换端口(避开 nginx 反代的 8000)
+bash scripts/dev.sh --dry-run              # 只打印将要执行的命令
+```
 
 ## 环境变量
 
@@ -4570,11 +4743,22 @@ bash scripts/render_env.sh \
 - Ubuntu 22.04 或更新(glibc ≥ 2.28,Node 20 硬约束;CentOS 7 不支持)
 - 已安装 systemd、nginx、Docker + Compose V2、postgresql-client(≥ 14)
 - 磁盘可用 ≥ 6 GB
+
+## 自测
+
+脚本层测试不依赖目标机环境:
+
+```bash
+for f in deployment/native/tests/test_*.sh; do
+    echo "--- $f"
+    bash "$f" || exit 1
+done
 ```
+````
 
 创建 `docs/technical/48-native-deployment.md`：
 
-```markdown
+````markdown
 # 48. 原生部署链路
 
 ## 概述
@@ -4587,6 +4771,10 @@ OmniDesk 提供两套并行的部署链路:
 | 原生链路 | `deployment/native/` | 需要在目标机直接改源码、排障、定制 |
 
 两条链路共享同一份业务源码与同一套 Django settings,差异只在"谁来跑进程"。
+
+原生链路的边界:**应用层**不用 Docker(backend / worker / beat 以源码形式跑在宿主机
+systemd 上,frontend 静态文件由宿主机 nginx 直接托管);**中间件**仍然用 Docker
+(PostgreSQL / Redis / RAGFlow),因为它们是有状态服务,容器化收益大于代价。
 
 ## 架构
 
@@ -4632,7 +4820,7 @@ SWITCH(切 current) → FREEZE(冻结旧目录) → RESTART(重启服务)
 | `scripts/common.sh` | 公共库:路径解析、日志、软链切换、冻结、启停服务 |
 | `scripts/doctor.sh` | 12 项环境预检 + JSON 报告 |
 | `scripts/install.sh` | 首次安装 12 步 |
-| `scripts/upgrade_state.sh` | 升级状态机(14 主体状态 + 恢复边) |
+| `scripts/upgrade_state.sh` | 升级状态机(14 主体状态 + 30 条允许边) |
 | `scripts/deploy.sh` | 升级 14 步 |
 | `scripts/rollback.sh` | 回滚到上一版本 |
 | `scripts/status.sh` | 状态查询 |
@@ -4694,6 +4882,9 @@ omnidesk-offline-<channel>-v<version>/
 └── BUILD-MANIFEST.json
 ```
 
+`BUILD-MANIFEST.json` 记录 `product` / `deployment` / `version` / `channel` /
+`build_time`(UTC ISO-8601)/ `git_commit` / `total_size_bytes` / `bundle_dir`。
+
 ## 与 Docker 链路的数据隔离
 
 原生链路使用独立命名空间,与 Docker 链路互不干扰:
@@ -4704,20 +4895,21 @@ omnidesk-offline-<channel>-v<version>/
 | Postgres 卷 | `omnidesk-postgres` | `omnidesk-native-postgres` |
 | Redis 卷 | `omnidesk-redis` | `omnidesk-native-redis` |
 
+中间件容器名也带 `omnidesk-native-` 前缀,避免与 Docker 链路抢端口。
+
 ## 限制
 
 - glibc ≥ 2.28(最低 Ubuntu 22.04);CentOS 7 不支持
 - RAGFlow 为可选能力,它挂掉只影响知识库检索,主站与智能助手基础对话不受影响
 - paperless 不在离线包内,由运维方自建
-```
 
-在 `docs/technical/README.md` 的章节表格中新增一行:
+## 相关文档
 
-```markdown
-| 48 | [原生部署链路](48-native-deployment.md) | 非 Docker 部署:systemd + nginx + 版本目录软链,支持部署后直接改源码 |
-```
+- 操作手册:`deployment/native/README.md`
+- 发布渠道规范:`docs/technical/30-release-channels.md`
+````
 
-- [ ] **Step 6: 运行全部 native 测试**
+- [x] **Step 6: 运行全部 native 测试**
 
 ```bash
 for f in deployment/native/tests/test_*.sh; do
@@ -4728,7 +4920,7 @@ done
 
 Expected: 全部 `✅ 全部通过`。
 
-- [ ] **Step 7: 提交**
+- [x] **Step 7: 提交**
 
 ```bash
 chmod +x deployment/native/scripts/dev.sh
