@@ -86,7 +86,7 @@ deployment/native/
 
 **背景：** 原生部署把各版本源码放在 `/opt/omnidesk/versions/<ver>/backend/`，若 `MEDIA_ROOT` 跟随 `BASE_DIR`，用户上传的文件会在升级时随版本目录被"遗弃"。此任务是整条原生链路唯一的后端代码改动，必须向后兼容。
 
-- [ ] **Step 1: 写失败测试**
+- [x] **Step 1: 写失败测试**
 
 创建 `omni_desk_backend/tests/test_media_root_override.py`：
 
@@ -167,7 +167,7 @@ def test_production_media_root_honors_env_override():
     assert module.MEDIA_ROOT == target
 ```
 
-- [ ] **Step 2: 运行测试确认失败**
+- [x] **Step 2: 运行测试确认失败**
 
 ```bash
 cd omni_desk_backend && pytest tests/test_media_root_override.py -v --no-cov
@@ -177,7 +177,7 @@ Expected: `test_base_media_root_honors_env_override` 与 `test_production_media_
 
 > `--no-cov` 必需：`pytest.ini` 的 `addopts` 带 `--cov-fail-under=80`，单文件运行会因整体覆盖率不足而红。
 
-- [ ] **Step 3: 实现最小改动**
+- [x] **Step 3: 实现最小改动**
 
 `omni_desk_backend/omni_desk_backend/settings/base.py` 第 232 行，把
 
@@ -202,7 +202,7 @@ MEDIA_ROOT = os.environ.get("OMNIDESK_MEDIA_ROOT", os.path.join(BASE_DIR, "media
 MEDIA_ROOT = os.environ.get("OMNIDESK_MEDIA_ROOT", os.path.join(BASE_DIR, "media"))
 ```
 
-- [ ] **Step 4: 运行测试确认通过**
+- [x] **Step 4: 运行测试确认通过**
 
 ```bash
 cd omni_desk_backend && pytest tests/test_media_root_override.py -v --no-cov
@@ -218,7 +218,7 @@ cd omni_desk_backend && pytest -q
 
 Expected: 与改动前相同的通过/失败集合（新增 4 个 passed，无新增失败）。
 
-- [ ] **Step 5: 提交**
+- [x] **Step 5: 提交**
 
 ```bash
 git add omni_desk_backend/omni_desk_backend/settings/base.py \
@@ -252,11 +252,11 @@ Docker 链路零影响。"
     - `services_active()` → 三个服务全部 `active` 返回 0，否则返回 1
     - `restart_services()` → `systemctl restart` 三个服务
     - `OMNIDESK_SERVICES`（空格分隔，默认 `omnidesk-backend omnidesk-worker omnidesk-beat`）
-  - `test_helpers.sh` 断言函数：`assert_equals <期望> <实际> <描述>`、`assert_not_equals`、`assert_contains <文本> <子串> <描述>`、`assert_not_contains`、`assert_file_exists <路径> <描述>`、`assert_symlink_to <链接> <目标> <描述>`、`assert_ok <描述> <命令...>`、`assert_fails <描述> <命令...>`、`print_test_summary`
+  - `test_helpers.sh` 断言函数：`assert_equals <期望> <实际> <描述>`、`assert_not_equals`、`assert_contains <文本> <子串> <描述>`、`assert_not_contains`、`assert_file_exists <路径> <描述>`、`assert_dir_exists <路径> <描述>`、`assert_symlink_to <链接> <目标> <描述>`、`assert_ok <描述> <命令...>`、`assert_fails <描述> <命令...>`、`print_test_summary`
 
 **关键设计：** 路径一律通过 `omnidesk_path` **惰性求值**，不在 `common.sh` 被 source 时固化。原因是测试要把 `OMNIDESK_ROOT` 指向临时沙箱目录，而入口脚本可能在 source 之后才设置该变量。
 
-- [ ] **Step 1: 写失败测试**
+- [x] **Step 1: 写失败测试**
 
 创建 `deployment/native/tests/test_common.sh`：
 
@@ -306,7 +306,7 @@ assert_fails "switch_current: 目标目录不存在时失败" switch_current "9.
 
 # 6. 冻结目录:改名成功且带 frozen-时间戳后缀
 frozen="$(freeze_version_dir "1.0.0")"
-assert_file_exists "$frozen" "freeze_version_dir: 冻结目录存在"
+assert_dir_exists "$frozen" "freeze_version_dir: 冻结目录存在"
 assert_not_equals "" "$frozen" "freeze_version_dir: 返回新目录名"
 case "$frozen" in
     *"-frozen-"*) _assert_pass "freeze_version_dir: 目录名含 frozen- 后缀" ;;
@@ -324,7 +324,7 @@ assert_fails "freeze_version_dir: 目录不存在时失败" freeze_version_dir "
 print_test_summary
 ```
 
-- [ ] **Step 2: 运行测试确认失败**
+- [x] **Step 2: 运行测试确认失败**
 
 ```bash
 chmod +x deployment/native/tests/test_common.sh
@@ -333,7 +333,7 @@ bash deployment/native/tests/test_common.sh
 
 Expected: 失败 —— `common.sh: No such file or directory`（脚本文件尚未创建）。
 
-- [ ] **Step 3: 实现 test_helpers.sh**
+- [x] **Step 3: 实现 test_helpers.sh**
 
 创建 `deployment/native/test_helpers.sh`：
 
@@ -404,6 +404,15 @@ assert_file_exists() {
     fi
 }
 
+assert_dir_exists() {
+    local path="$1" desc="${2:-目录存在}"
+    if [ -d "$path" ]; then
+        _assert_pass "$desc"
+    else
+        _assert_fail "$desc — 目录不存在 [$path]"
+    fi
+}
+
 assert_symlink_to() {
     local link="$1" expected_target="$2" desc="${3:-软链指向}"
     if [ ! -L "$link" ]; then
@@ -450,7 +459,7 @@ print_test_summary() {
 }
 ```
 
-- [ ] **Step 4: 实现 common.sh**
+- [x] **Step 4: 实现 common.sh**
 
 创建 `deployment/native/scripts/common.sh`：
 
@@ -553,7 +562,7 @@ restart_services() {
 }
 ```
 
-- [ ] **Step 5: 运行测试确认通过**
+- [x] **Step 5: 运行测试确认通过**
 
 ```bash
 bash deployment/native/tests/test_common.sh
@@ -561,7 +570,7 @@ bash deployment/native/tests/test_common.sh
 
 Expected: `✅ 全部通过 (N 项断言)`，退出码 0。
 
-- [ ] **Step 6: 提交**
+- [x] **Step 6: 提交**
 
 ```bash
 chmod +x deployment/native/scripts/common.sh deployment/native/test_helpers.sh
@@ -597,7 +606,7 @@ test_helpers.sh 提供极简断言框架与测试汇总。"
 - beat 的 `--schedule` 文件必须在 `@OMNIDESK_ROOT@/shared/runtime/` 下 —— 写进版本目录会把版本目录写脏，升级冲突
 - nginx 里**不得出现** `proxy_pass http://backend:8000`（Docker 服务名），必须是 `127.0.0.1:8000`
 
-- [ ] **Step 1: 写失败测试**
+- [x] **Step 1: 写失败测试**
 
 创建 `deployment/native/tests/test_systemd_nginx.sh`：
 
@@ -676,7 +685,7 @@ assert_contains "$nginx_content" "server_name @NGINX_SERVER_NAME@;" "nginx: serv
 print_test_summary
 ```
 
-- [ ] **Step 2: 运行测试确认失败**
+- [x] **Step 2: 运行测试确认失败**
 
 ```bash
 bash deployment/native/tests/test_systemd_nginx.sh
@@ -684,7 +693,7 @@ bash deployment/native/tests/test_systemd_nginx.sh
 
 Expected: 失败 —— `unit 存在: omnidesk-backend.service` 等断言 FAIL（文件尚未创建）。
 
-- [ ] **Step 3: 创建三个 systemd unit**
+- [x] **Step 3: 创建三个 systemd unit**
 
 `deployment/native/systemd/omnidesk-backend.service`：
 
@@ -764,7 +773,7 @@ UMask=0027
 WantedBy=multi-user.target
 ```
 
-- [ ] **Step 4: 创建 nginx 模板**
+- [x] **Step 4: 创建 nginx 模板**
 
 创建 `deployment/native/nginx/omnidesk.conf.template`：
 
@@ -894,7 +903,7 @@ server {
 # }
 ```
 
-- [ ] **Step 5: 运行测试确认通过**
+- [x] **Step 5: 运行测试确认通过**
 
 ```bash
 bash deployment/native/tests/test_systemd_nginx.sh
@@ -902,7 +911,7 @@ bash deployment/native/tests/test_systemd_nginx.sh
 
 Expected: `✅ 全部通过 (N 项断言)`，退出码 0。
 
-- [ ] **Step 6: 提交**
+- [x] **Step 6: 提交**
 
 ```bash
 git add deployment/native/systemd/ \
