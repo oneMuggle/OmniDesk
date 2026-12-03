@@ -1692,7 +1692,14 @@ glibc ≥ 2.28 是 Node 20 的硬约束,CentOS 7 会被明确拒绝。"
 
 **关键决策：** 前端 `build/` 产物在**打包机**生成并随包分发（Task 10），`install.sh` 不在目标机跑 `npm run build`。目标机只安装 `node_modules`，供现场改前端后重新构建用。
 
-- [ ] **Step 1: 写失败测试**
+**实施时修正的四处计划缺陷（已同步到下方代码块）：**
+
+1. **干跑模式与 `run_cmd` 自相矛盾**：初稿的 `run_cmd` 定义了「干跑时只打印命令」，但主流程写成 `if [ "$DRY_RUN" -eq 0 ]; then step_NN; fi` —— 干跑时整个步骤体被跳过，`run_cmd` 成了死代码，「打印将要执行的命令」这条承诺无法兑现。改为：主流程无条件调用步骤函数，所有副作用统一走 `run_cmd`（可执行程序）与 `run_fs`（文件系统操作），两者在干跑时打印 `    [DRY-RUN] <命令>` 并跳过执行。
+2. **compose 里的 `x-common-env` 锚点从未被引用**：顶层 `x-` 扩展字段虽不报错，但四个 service 都用显式 `environment:` 块，锚点是死配置。已删除，compose 只保留实际生效的字段。
+3. **nginx 模板变量取值来源错误**：初稿用 `${NGINX_SERVER_NAME:-_}` 从**当前 shell 环境**取值，而 `NGINX_*` 实际写在渲染后的 systemd env 文件里，shell 里取不到，只会永远落到默认值。改为新增 `env_get <key>` 辅助函数，从 `$(omnidesk_path env)` 逐键 `grep` 取值（**不 source**，避免值里含空格或引号被误解析）。
+4. **`smoke_native.sh` 尚不存在**：Task 9 才补齐，Task 6 阶段真实执行会在步骤 12 失败。`step_12_smoke` 增加存在性检查，缺失时 `warn` 并跳过。
+
+- [x] **Step 1: 写失败测试**
 
 创建 `deployment/native/tests/test_install.sh`：
 
@@ -1772,7 +1779,7 @@ assert_fails "install: 离线包缺少 app/backend 时失败" \
 print_test_summary
 ```
 
-- [ ] **Step 2: 运行测试确认失败**
+- [x] **Step 2: 运行测试确认失败**
 
 ```bash
 bash deployment/native/tests/test_install.sh
@@ -1780,7 +1787,7 @@ bash deployment/native/tests/test_install.sh
 
 Expected: 失败 —— `install: 干跑模式成功` FAIL（`install.sh` 不存在）。
 
-- [ ] **Step 3: 创建中间件 compose**
+- [x] **Step 3: 创建中间件 compose**
 
 创建 `deployment/native/compose/docker-compose.middleware.yml`：
 
@@ -1796,10 +1803,6 @@ Expected: 失败 —— `install: 干跑模式成功` FAIL（`install.sh` 不存
 #   docker compose -f docker-compose.middleware.yml --env-file .env.production up -d
 
 name: ${COMPOSE_PROJECT_NAME:?COMPOSE_PROJECT_NAME must be set}
-
-x-common-env: &common-env
-  env_file:
-    - ./.env.production
 
 services:
   db:
@@ -1934,7 +1937,7 @@ networks:
     driver: bridge
 ```
 
-- [ ] **Step 4: 实现 install.sh**
+- [x] **Step 4: 实现 install.sh**
 
 创建 `deployment/native/scripts/install.sh`：
 
@@ -1966,29 +1969,29 @@ usage() {
     cat <<'USAGE'
 用法: install.sh --version <版本> [选项]
 
-  --version <版本>   要安装的版本号(必填)
-  --bundle-dir <目录> 离线包根目录(默认: 本脚本父目录)
-  --dry-run          只打印步骤,不执行
-  --skip-runtime     跳过共享运行时安装(venv / node_modules)
-  --skip-smoke       跳过冒烟测试
+  --version <版本>     要安装的版本号(必填)
+  --bundle-dir <目录>  离线包根目录(默认: 本脚本父目录)
+  --dry-run            只打印步骤与将要执行的命令,不执行
+  --skip-runtime       跳过共享运行时安装(venv / node_modules)
+  --skip-smoke         跳过冒烟测试
 USAGE
 }
 
 while [ $# -gt 0 ]; do
     case "$1" in
-        --version)     TARGET_VERSION="$2"; shift 2 ;;
-        --bundle-dir)  BUNDLE_DIR="$2"; shift 2 ;;
-        --dry-run)     DRY_RUN=1; shift ;;
+        --version)      TARGET_VERSION="${2:-}"; shift 2 ;;
+        --bundle-dir)   BUNDLE_DIR="${2:-}"; shift 2 ;;
+        --dry-run)      DRY_RUN=1; shift ;;
         --skip-runtime) SKIP_RUNTIME=1; shift ;;
-        --skip-smoke)  SKIP_SMOKE=1; shift ;;
-        -h|--help)     usage; exit 0 ;;
+        --skip-smoke)   SKIP_SMOKE=1; shift ;;
+        -h|--help)      usage; exit 0 ;;
         *) echo "[ERROR] 未知参数: $1" >&2; usage >&2; exit 1 ;;
     esac
 done
 
 [ -n "$TARGET_VERSION" ] || { echo "[ERROR] 缺少 --version" >&2; usage >&2; exit 1; }
 
-# ─── 离线包结构校验(在任何系统改动之前) ────────────────────
+# ─── 离线包结构校验(必须在任何系统改动之前) ────────────────
 require_bundle() {
     local rel
     for rel in app/backend app/frontend systemd nginx env compose runtime; do
@@ -2004,6 +2007,7 @@ step() {
     printf '\n[STEP %d/%d] %s\n' "$STEP_INDEX" "$STEP_TOTAL" "$1"
 }
 
+# run_cmd —— 干跑时只打印,实际执行时打日志再跑
 run_cmd() {
     if [ "$DRY_RUN" -eq 1 ]; then
         printf '    [DRY-RUN] %s\n' "$*"
@@ -2011,6 +2015,23 @@ run_cmd() {
     fi
     log "执行: $*"
     "$@"
+}
+
+# run_fs —— 同 run_cmd,但用于 mkdir/cp/chown 这类文件系统操作
+run_fs() {
+    if [ "$DRY_RUN" -eq 1 ]; then
+        printf '    [DRY-RUN] %s\n' "$*"
+        return 0
+    fi
+    "$@"
+}
+
+# env_get <key> —— 从已渲染的 systemd env 里取单个值(不 source,避免值含空格被误解析)
+env_get() {
+    local file
+    file="$(omnidesk_path env)"
+    [ -f "$file" ] || return 0
+    grep -m1 "^${1}=" "$file" 2>/dev/null | cut -d= -f2- || true
 }
 
 compose_cmd() {
@@ -2021,22 +2042,31 @@ compose_cmd() {
 
 # ─── 步骤 1:环境预检 ──────────────────────────────────────
 step_01_preflight() {
+    if [ "$DRY_RUN" -eq 1 ]; then
+        printf '    [DRY-RUN] %s\n' "bash $SCRIPT_DIR/doctor.sh"
+        return 0
+    fi
     local rc=0
     bash "$SCRIPT_DIR/doctor.sh" || rc=$?
-    if [ "$rc" -ne 0 ]; then
-        die "环境预检未通过,请修复上述问题后重新执行 install.sh"
-    fi
+    [ "$rc" -eq 0 ] || die "环境预检未通过,请修复上述问题后重新执行 install.sh"
 }
 
 # ─── 步骤 2:创建服务账号与目录骨架 ────────────────────────
 step_02_skeleton() {
     if ! id omnidesk >/dev/null 2>&1; then
-        useradd --system --home-dir "$OMNIDESK_ROOT" --shell /usr/sbin/nologin omnidesk
-        log "已创建系统用户 omnidesk"
+        if [ "$DRY_RUN" -eq 1 ]; then
+            printf '    [DRY-RUN] %s\n' \
+                "useradd --system --home-dir $OMNIDESK_ROOT --shell /usr/sbin/nologin omnidesk"
+        else
+            useradd --system --home-dir "$OMNIDESK_ROOT" --shell /usr/sbin/nologin omnidesk
+            log "已创建系统用户 omnidesk"
+        fi
     fi
-    mkdir -p "$OMNIDESK_ROOT"/{versions,shared,bin,compose}
-    mkdir -p "$OMNIDESK_ROOT"/shared/{media,env,backups,runtime}
-    chown -R omnidesk:omnidesk "$OMNIDESK_ROOT"
+    run_fs mkdir -p "$OMNIDESK_ROOT/versions" "$OMNIDESK_ROOT/shared" \
+                   "$OMNIDESK_ROOT/bin" "$OMNIDESK_ROOT/compose" "$OMNIDESK_ROOT/env"
+    run_fs mkdir -p "$OMNIDESK_ROOT/shared/media" "$OMNIDESK_ROOT/shared/env" \
+                   "$OMNIDESK_ROOT/shared/backups" "$OMNIDESK_ROOT/shared/runtime"
+    run_fs chown -R omnidesk:omnidesk "$OMNIDESK_ROOT"
 }
 
 # ─── 步骤 3:解包版本到 versions 目录 ──────────────────────
@@ -2045,19 +2075,22 @@ step_03_unpack() {
     if [ -e "$dst" ]; then
         die "版本目录已存在: $dst(请先卸载或换一个版本号)"
     fi
-    mkdir -p "$dst"
-    cp -a "$BUNDLE_DIR/app/backend" "$dst/backend"
-    cp -a "$BUNDLE_DIR/app/frontend" "$dst/frontend"
+    run_fs mkdir -p "$dst"
+    run_fs cp -a "$BUNDLE_DIR/app/backend" "$dst/backend"
+    run_fs cp -a "$BUNDLE_DIR/app/frontend" "$dst/frontend"
     if [ -f "$BUNDLE_DIR/app/VERSION" ]; then
-        cp -a "$BUNDLE_DIR/app/VERSION" "$dst/VERSION"
+        run_fs cp -a "$BUNDLE_DIR/app/VERSION" "$dst/VERSION"
     fi
     if [ -f "$BUNDLE_DIR/app/CHANGELOG.md" ]; then
-        cp -a "$BUNDLE_DIR/app/CHANGELOG.md" "$dst/CHANGELOG.md"
+        run_fs cp -a "$BUNDLE_DIR/app/CHANGELOG.md" "$dst/CHANGELOG.md"
     fi
-    chown -R omnidesk:omnidesk "$dst"
-    # current 软链指向新版本(先切链,服务启动时才会解析到正确目录)
-    switch_current "$TARGET_VERSION"
-    log "current → versions/$TARGET_VERSION"
+    run_fs chown -R omnidesk:omnidesk "$dst"
+    if [ "$DRY_RUN" -eq 1 ]; then
+        printf '    [DRY-RUN] %s\n' "switch_current $TARGET_VERSION"
+    else
+        switch_current "$TARGET_VERSION"
+        log "current → versions/$TARGET_VERSION"
+    fi
 }
 
 # ─── 步骤 4:安装共享运行时 ────────────────────────────────
@@ -2067,70 +2100,89 @@ step_04_runtime() {
         return 0
     fi
     local py="$BUNDLE_DIR/runtime/python/bin/python3"
-    if [ ! -x "$py" ]; then
+    if [ "$DRY_RUN" -eq 0 ] && [ ! -x "$py" ]; then
         die "便携 Python 不可执行: $py"
     fi
-    log "创建 Python 虚拟环境"
-    "$py" -m venv "$OMNIDESK_ROOT/shared/venv"
-    "$OMNIDESK_ROOT/shared/venv/bin/pip" install --no-index \
+    run_fs "$py" -m venv "$OMNIDESK_ROOT/shared/venv"
+    run_cmd "$OMNIDESK_ROOT/shared/venv/bin/pip" install --no-index \
         --find-links="$BUNDLE_DIR/runtime/wheelhouse" \
         -r "$OMNIDESK_ROOT/versions/$TARGET_VERSION/backend/requirements-prod.txt"
 
-    log "安装便携 Node"
-    rm -rf "$OMNIDESK_ROOT/shared/node"
-    cp -a "$BUNDLE_DIR/runtime/node" "$OMNIDESK_ROOT/shared/node"
+    run_fs rm -rf "$OMNIDESK_ROOT/shared/node"
+    run_fs cp -a "$BUNDLE_DIR/runtime/node" "$OMNIDESK_ROOT/shared/node"
 
-    log "安装前端依赖(供现场改前端后重新构建)"
-    ( cd "$OMNIDESK_ROOT/versions/$TARGET_VERSION/frontend" \
-      && "$OMNIDESK_ROOT/shared/node/bin/npm" ci --offline --cache "$BUNDLE_DIR/runtime/npm-cache" )
+    if [ "$DRY_RUN" -eq 1 ]; then
+        printf '    [DRY-RUN] %s\n' \
+            "cd $OMNIDESK_ROOT/versions/$TARGET_VERSION/frontend && npm ci --offline --cache $BUNDLE_DIR/runtime/npm-cache"
+    else
+        ( cd "$OMNIDESK_ROOT/versions/$TARGET_VERSION/frontend" \
+          && "$OMNIDESK_ROOT/shared/node/bin/npm" ci --offline --cache "$BUNDLE_DIR/runtime/npm-cache" )
+    fi
 
-    chown -R omnidesk:omnidesk "$OMNIDESK_ROOT/shared"
+    run_fs chown -R omnidesk:omnidesk "$OMNIDESK_ROOT/shared"
 }
 
 # ─── 步骤 5:渲染两份 env ──────────────────────────────────
 step_05_env() {
-    mkdir -p "$OMNIDESK_ROOT/env" "$OMNIDESK_ROOT/compose"
-    cp -a "$BUNDLE_DIR/env/native.env.template" "$OMNIDESK_ROOT/env/native.env.template"
-    cp -a "$BUNDLE_DIR/compose/docker-compose.middleware.yml" \
-           "$OMNIDESK_ROOT/compose/docker-compose.middleware.yml"
-    bash "$SCRIPT_DIR/render_env.sh" \
+    run_fs mkdir -p "$OMNIDESK_ROOT/env" "$OMNIDESK_ROOT/compose" "$OMNIDESK_ROOT/shared/env"
+    run_fs cp -a "$BUNDLE_DIR/env/native.env.template" "$OMNIDESK_ROOT/env/native.env.template"
+    run_fs cp -a "$BUNDLE_DIR/compose/docker-compose.middleware.yml" \
+                "$OMNIDESK_ROOT/compose/docker-compose.middleware.yml"
+    run_cmd bash "$SCRIPT_DIR/render_env.sh" \
         --template "$OMNIDESK_ROOT/env/native.env.template" \
         --systemd-out "$OMNIDESK_ROOT/shared/env/omnidesk.env" \
         --compose-out "$OMNIDESK_ROOT/compose/.env.production"
-    chmod 640 "$OMNIDESK_ROOT/shared/env/omnidesk.env"
-    chmod 600 "$OMNIDESK_ROOT/compose/.env.production"
-    chown omnidesk:omnidesk "$OMNIDESK_ROOT/shared/env/omnidesk.env"
-    chown omnidesk:omnidesk "$OMNIDESK_ROOT/compose/.env.production"
+    run_fs chmod 640 "$OMNIDESK_ROOT/shared/env/omnidesk.env"
+    run_fs chmod 600 "$OMNIDESK_ROOT/compose/.env.production"
+    run_fs chown omnidesk:omnidesk "$OMNIDESK_ROOT/shared/env/omnidesk.env"
+    run_fs chown omnidesk:omnidesk "$OMNIDESK_ROOT/compose/.env.production"
 }
 
 # ─── 步骤 6:准备共享数据目录 ──────────────────────────────
 step_06_data_dirs() {
-    mkdir -p "$OMNIDESK_ROOT/shared/media" "$OMNIDESK_ROOT/shared/runtime" \
-             "$OMNIDESK_ROOT/shared/backups"
-    chown -R omnidesk:omnidesk "$OMNIDESK_ROOT/shared"
-    chmod 750 "$OMNIDESK_ROOT/shared/media"
+    run_fs mkdir -p "$OMNIDESK_ROOT/shared/media" "$OMNIDESK_ROOT/shared/runtime" \
+                   "$OMNIDESK_ROOT/shared/backups"
+    run_fs chown -R omnidesk:omnidesk "$OMNIDESK_ROOT/shared"
+    run_fs chmod 750 "$OMNIDESK_ROOT/shared/media"
 }
 
 # ─── 步骤 7:安装 systemd unit ─────────────────────────────
 step_07_systemd() {
-    local unit
+    local unit out
     for unit in omnidesk-backend omnidesk-worker omnidesk-beat; do
-        sed "s|@OMNIDESK_ROOT@|$OMNIDESK_ROOT|g" \
-            "$BUNDLE_DIR/systemd/$unit.service" > "/etc/systemd/system/$unit.service"
+        out="/etc/systemd/system/$unit.service"
+        if [ "$DRY_RUN" -eq 1 ]; then
+            printf '    [DRY-RUN] %s\n' \
+                "sed s|@OMNIDESK_ROOT@|$OMNIDESK_ROOT|g $BUNDLE_DIR/systemd/$unit.service > $out"
+        else
+            sed "s|@OMNIDESK_ROOT@|$OMNIDESK_ROOT|g" \
+                "$BUNDLE_DIR/systemd/$unit.service" > "$out"
+        fi
     done
-    systemctl daemon-reload
-    systemctl enable omnidesk-backend omnidesk-worker omnidesk-beat
+    run_cmd systemctl daemon-reload
+    run_cmd systemctl enable omnidesk-backend omnidesk-worker omnidesk-beat
 }
 
 # ─── 步骤 8:安装 nginx 站点配置 ───────────────────────────
 step_08_nginx() {
     local out="/etc/nginx/conf.d/omnidesk.conf"
+    local server_name http_port https_port cert_path key_path
+    server_name="$(env_get NGINX_SERVER_NAME)"; server_name="${server_name:-_}"
+    http_port="$(env_get NGINX_HTTP_PORT)";       http_port="${http_port:-80}"
+    https_port="$(env_get NGINX_HTTPS_PORT)";     https_port="${https_port:-443}"
+    cert_path="$(env_get SSL_CERT_PATH)";          cert_path="${cert_path:-/etc/nginx/ssl/server.crt}"
+    key_path="$(env_get SSL_KEY_PATH)";            key_path="${key_path:-/etc/nginx/ssl/server.key}"
+
+    if [ "$DRY_RUN" -eq 1 ]; then
+        printf '    [DRY-RUN] %s\n' "渲染 nginx 模板 → $out (server_name=$server_name http=$http_port)"
+        return 0
+    fi
     sed -e "s|@OMNIDESK_ROOT@|$OMNIDESK_ROOT|g" \
-        -e "s|@NGINX_SERVER_NAME@|${NGINX_SERVER_NAME:-_}|g" \
-        -e "s|@NGINX_HTTP_PORT@|${NGINX_HTTP_PORT:-80}|g" \
-        -e "s|@NGINX_HTTPS_PORT@|${NGINX_HTTPS_PORT:-443}|g" \
-        -e "s|@SSL_CERT_PATH@|${SSL_CERT_PATH:-/etc/nginx/ssl/server.crt}|g" \
-        -e "s|@SSL_KEY_PATH@|${SSL_KEY_PATH:-/etc/nginx/ssl/server.key}|g" \
+        -e "s|@NGINX_SERVER_NAME@|$server_name|g" \
+        -e "s|@NGINX_HTTP_PORT@|$http_port|g" \
+        -e "s|@NGINX_HTTPS_PORT@|$https_port|g" \
+        -e "s|@SSL_CERT_PATH@|$cert_path|g" \
+        -e "s|@SSL_KEY_PATH@|$key_path|g" \
         "$BUNDLE_DIR/nginx/omnidesk.conf.template" > "$out"
     nginx -t || die "nginx 配置校验失败,请检查 $out"
     systemctl reload nginx
@@ -2138,6 +2190,11 @@ step_08_nginx() {
 
 # ─── 步骤 9:启动中间件 ────────────────────────────────────
 step_09_middleware() {
+    if [ "$DRY_RUN" -eq 1 ]; then
+        printf '    [DRY-RUN] %s\n' \
+            "docker compose -f $OMNIDESK_ROOT/compose/docker-compose.middleware.yml --env-file $OMNIDESK_ROOT/compose/.env.production up -d"
+        return 0
+    fi
     compose_cmd up -d
     local db_user db_name i
     db_user="$(grep -m1 '^POSTGRES_USER=' "$OMNIDESK_ROOT/compose/.env.production" | cut -d= -f2-)"
@@ -2156,14 +2213,19 @@ step_09_middleware() {
 step_10_migrate() {
     local py="$OMNIDESK_ROOT/shared/venv/bin/python"
     local backend="$OMNIDESK_ROOT/versions/$TARGET_VERSION/backend"
+    if [ "$DRY_RUN" -eq 1 ]; then
+        printf '    [DRY-RUN] %s\n' "cd $backend && $py manage.py migrate --noinput"
+        printf '    [DRY-RUN] %s\n' "cd $backend && $py manage.py collectstatic --noinput"
+        return 0
+    fi
     ( cd "$backend" && "$py" manage.py migrate --noinput )
     ( cd "$backend" && "$py" manage.py collectstatic --noinput )
 }
 
 # ─── 步骤 11:启动三个服务 ─────────────────────────────────
 step_11_start() {
-    systemctl start omnidesk-backend omnidesk-worker omnidesk-beat
-    systemctl restart omnidesk-backend omnidesk-worker omnidesk-beat
+    run_cmd systemctl start omnidesk-backend omnidesk-worker omnidesk-beat
+    run_cmd systemctl restart omnidesk-backend omnidesk-worker omnidesk-beat
 }
 
 # ─── 步骤 12:冒烟测试 ─────────────────────────────────────
@@ -2172,52 +2234,33 @@ step_12_smoke() {
         log "跳过冒烟测试(--skip-smoke)"
         return 0
     fi
-    bash "$SCRIPT_DIR/smoke_native.sh"
+    if [ ! -f "$SCRIPT_DIR/smoke_native.sh" ]; then
+        warn "冒烟脚本 smoke_native.sh 尚不存在,跳过冒烟测试"
+        return 0
+    fi
+    run_cmd bash "$SCRIPT_DIR/smoke_native.sh"
 }
 
 # ─── 主流程 ────────────────────────────────────────────────
 require_bundle
 
-step "环境预检"
-if [ "$DRY_RUN" -eq 0 ]; then step_01_preflight; fi
-
-step "创建服务账号与目录骨架"
-if [ "$DRY_RUN" -eq 0 ]; then step_02_skeleton; fi
-
-step "解包版本到 versions 目录"
-if [ "$DRY_RUN" -eq 0 ]; then step_03_unpack; fi
-
-step "安装共享运行时"
-if [ "$DRY_RUN" -eq 0 ]; then step_04_runtime; fi
-
-step "渲染两份 env"
-if [ "$DRY_RUN" -eq 0 ]; then step_05_env; fi
-
-step "准备共享数据目录"
-if [ "$DRY_RUN" -eq 0 ]; then step_06_data_dirs; fi
-
-step "安装 systemd unit"
-if [ "$DRY_RUN" -eq 0 ]; then step_07_systemd; fi
-
-step "安装 nginx 站点配置"
-if [ "$DRY_RUN" -eq 0 ]; then step_08_nginx; fi
-
-step "启动中间件"
-if [ "$DRY_RUN" -eq 0 ]; then step_09_middleware; fi
-
-step "执行数据库迁移与静态收集"
-if [ "$DRY_RUN" -eq 0 ]; then step_10_migrate; fi
-
-step "启动三个服务"
-if [ "$DRY_RUN" -eq 0 ]; then step_11_start; fi
-
-step "冒烟测试"
-if [ "$DRY_RUN" -eq 0 ]; then step_12_smoke; fi
+step "环境预检";                  step_01_preflight
+step "创建服务账号与目录骨架";    step_02_skeleton
+step "解包版本到 versions 目录";  step_03_unpack
+step "安装共享运行时";            step_04_runtime
+step "渲染两份 env";              step_05_env
+step "准备共享数据目录";          step_06_data_dirs
+step "安装 systemd unit";         step_07_systemd
+step "安装 nginx 站点配置";       step_08_nginx
+step "启动中间件";                step_09_middleware
+step "执行数据库迁移与静态收集";  step_10_migrate
+step "启动三个服务";              step_11_start
+step "冒烟测试";                  step_12_smoke
 
 log "安装完成。current → $(omnidesk_path current)"
 ```
 
-- [ ] **Step 5: 运行测试确认通过**
+- [x] **Step 5: 运行测试确认通过**
 
 ```bash
 bash deployment/native/tests/test_install.sh
@@ -2225,7 +2268,7 @@ bash deployment/native/tests/test_install.sh
 
 Expected: `✅ 全部通过 (N 项断言)`，退出码 0。
 
-- [ ] **Step 6: 提交**
+- [x] **Step 6: 提交**
 
 ```bash
 chmod +x deployment/native/scripts/install.sh
