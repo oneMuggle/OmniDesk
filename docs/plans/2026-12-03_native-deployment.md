@@ -943,7 +943,12 @@ nginx 反代指向 127.0.0.1:8000,不引用 Docker 服务名。"
 
 **为什么两份：** systemd 的 `EnvironmentFile` 不支持 `${}` 展开，compose 支持。语义必须一致但格式不同，故从单一模板渲染两份，杜绝手工维护导致的漂移。
 
-- [ ] **Step 1: 写失败测试**
+**实施时修正的两处计划缺陷（已同步到下方代码块）：**
+
+1. **测试断言自相矛盾**：初稿同时断言 compose 侧「含 `CELERY_BROKER_URL=redis://:${REDIS_PASSWORD}@...`」与「不含 `CELERY_BROKER_URL`」。`CELERY_BROKER_URL` 不在 compose 白名单内（它是应用级变量，中间件容器用不到），两条不可能同时成立。以白名单与设计意图为准：compose 侧保留引用的样本改用**白名单内**的 `COMPOSE_PROJECT_NAME=omnidesk-native-${CHANNEL}`，另加一条 `assert_contains "$COMPOSE_CONTENT" '${'` 断言引用语法确实保留。
+2. **awk 数组名与内置函数冲突**：`exp` 是 POSIX awk 的内置函数（指数），用作数组名会报 `syntax error`。统一改名为 `expanded`。
+
+- [x] **Step 1: 写失败测试**
 
 创建 `deployment/native/tests/test_render_env.sh`：
 
@@ -1002,8 +1007,8 @@ assert_contains "$SYSTEMD_CONTENT" "PYTHONUNBUFFERED=1" "render_env: 派生 PYTH
 assert_contains "$SYSTEMD_CONTENT" "PYTHONDONTWRITEBYTECODE=1" "render_env: 派生 PYTHONDONTWRITEBYTECODE"
 
 # 3. compose 侧保留 ${}
-assert_contains "$COMPOSE_CONTENT" 'CELERY_BROKER_URL=redis://:${REDIS_PASSWORD}@127.0.0.1:${REDIS_PORT}/0' "render_env: compose 保留原始引用"
-assert_contains "$COMPOSE_CONTENT" 'COMPOSE_PROJECT_NAME=omnidesk-native-${CHANNEL}' "render_env: compose 保留单层引用"
+assert_contains "$COMPOSE_CONTENT" 'COMPOSE_PROJECT_NAME=omnidesk-native-${CHANNEL}' "render_env: compose 保留原始引用"
+assert_contains "$COMPOSE_CONTENT" '${' "render_env: compose 侧保留引用语法"
 
 # 4. compose 侧只有白名单键
 assert_contains "$COMPOSE_CONTENT" "POSTGRES_PASSWORD=pgpass" "render_env: compose 含白名单变量"
@@ -1018,7 +1023,7 @@ assert_fails "render_env: 缺 --compose-out 时失败" \
 print_test_summary
 ```
 
-- [ ] **Step 2: 运行测试确认失败**
+- [x] **Step 2: 运行测试确认失败**
 
 ```bash
 bash deployment/native/tests/test_render_env.sh
@@ -1026,7 +1031,7 @@ bash deployment/native/tests/test_render_env.sh
 
 Expected: 失败 —— `render_env: 渲染命令成功` FAIL（`render_env.sh` 不存在）。
 
-- [ ] **Step 3: 创建 env 模板**
+- [x] **Step 3: 创建 env 模板**
 
 创建 `deployment/native/env/native.env.template`：
 
@@ -1095,7 +1100,7 @@ NGINX_SERVER_NAME=_
 NGINX_HTTP_PORT=80
 ```
 
-- [ ] **Step 4: 实现 render_env.sh**
+- [x] **Step 4: 实现 render_env.sh**
 
 创建 `deployment/native/scripts/render_env.sh`：
 
@@ -1180,26 +1185,26 @@ render() {
         if (!(k in seen)) { seen[k] = 1; order[++n] = k }
     }
     END {
-        for (k in raw) exp[k] = raw[k]
+        for (k in raw) expanded[k] = raw[k]
         # 迭代展开 ${VAR},最多 10 轮,直到不再变化(防止自引用死循环)
         for (iter = 0; iter < 10; iter++) {
             changed = 0
             for (i = 1; i <= n; i++) {
                 k = order[i]
-                nv = exp[k]
+                nv = expanded[k]
                 while (match(nv, /\$\{[A-Za-z_][A-Za-z0-9_]*\}/)) {
                     ref = substr(nv, RSTART + 2, RLENGTH - 3)
-                    rep = (ref in exp) ? exp[ref] : ref
+                    rep = (ref in expanded) ? expanded[ref] : ref
                     nv = substr(nv, 1, RSTART - 1) rep substr(nv, RSTART + RLENGTH)
                 }
-                if (nv != exp[k]) { exp[k] = nv; changed = 1 }
+                if (nv != expanded[k]) { expanded[k] = nv; changed = 1 }
             }
             if (!changed) break
         }
         for (i = 1; i <= n; i++) {
             k = order[i]
             if (mode == "compose" && !(k in allow)) continue
-            v = (mode == "compose") ? raw[k] : exp[k]
+            v = (mode == "compose") ? raw[k] : expanded[k]
             printf "%s=%s\n", k, v
         }
     }
@@ -1231,7 +1236,7 @@ log_info "已生成 systemd env: $SYSTEMD_OUT"
 log_info "已生成 compose env: $COMPOSE_OUT"
 ```
 
-- [ ] **Step 5: 运行测试确认通过**
+- [x] **Step 5: 运行测试确认通过**
 
 ```bash
 bash deployment/native/tests/test_render_env.sh
@@ -1239,7 +1244,7 @@ bash deployment/native/tests/test_render_env.sh
 
 Expected: `✅ 全部通过 (N 项断言)`，退出码 0。
 
-- [ ] **Step 6: 用真实模板验证一次**
+- [x] **Step 6: 用真实模板验证一次**
 
 ```bash
 mkdir -p /tmp/omnidesk-render-check
@@ -1252,7 +1257,7 @@ grep -c '\${' /tmp/omnidesk-render-check/omnidesk.env || true
 
 Expected: `grep -c` 输出 `0`（systemd 侧无残留 `${}`）。compose 侧应能 grep 到 `${CHANNEL}` 等引用。
 
-- [ ] **Step 7: 提交**
+- [x] **Step 7: 提交**
 
 ```bash
 chmod +x deployment/native/scripts/render_env.sh
