@@ -229,7 +229,10 @@ STORAGES = {
     },
 }
 MEDIA_URL = "/media/"
-MEDIA_ROOT = os.path.join(BASE_DIR, "media")
+# 原生部署链路把各版本源码放在 versions/<ver>/backend/,MEDIA_ROOT 若跟随
+# BASE_DIR 会导致用户上传文件随升级丢失。通过 OMNIDESK_MEDIA_ROOT 重定向到
+# 跨版本共享的 shared/media;未设置时行为与原来完全一致。
+MEDIA_ROOT = os.environ.get("OMNIDESK_MEDIA_ROOT", os.path.join(BASE_DIR, "media"))
 
 DEFAULT_AUTO_FIELD = "django.db.models.BigAutoField"
 

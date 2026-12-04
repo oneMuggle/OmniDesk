@@ -127,6 +127,41 @@
   {
     "name": "智能助手审计",
     "path": "/control-panel/smart-assistant/audit",
+    "component": "LegacyRedirect"
+  },
+  {
+    "name": "AI 管理",
+    "path": "/control-panel/ai",
+    "component": "LazyComponent"
+  },
+  {
+    "name": "AI 使用统计",
+    "path": "/control-panel/ai/stats",
+    "component": "LazyComponent"
+  },
+  {
+    "name": "Agent 审计",
+    "path": "/control-panel/ai/audit",
+    "component": "LazyComponent"
+  },
+  {
+    "name": "AI 应用配置",
+    "path": "/control-panel/ai/apps",
+    "component": "LazyComponent"
+  },
+  {
+    "name": "数字员工",
+    "path": "/control-panel/ai/staff",
+    "component": "LazyComponent"
+  },
+  {
+    "name": "知识入库",
+    "path": "/control-panel/ai/knowledge",
+    "component": "LazyComponent"
+  },
+  {
+    "name": "预算与用量",
+    "path": "/control-panel/ai/budget",
     "component": "LazyComponent"
   },
   {
@@ -137,7 +172,7 @@
   {
     "name": "AI 应用",
     "path": "/control-panel/ai-apps",
-    "component": "LazyComponent"
+    "component": "LegacyRedirect"
   },
   {
     "name": "快捷外链",
@@ -220,28 +255,13 @@
     "component": "LazyComponent"
   },
   {
-    "name": "智能助手统计",
-    "path": "/smart-assistant/stats",
-    "component": "LazyComponent"
-  },
-  {
     "name": "多Agent任务",
     "path": "/smart-assistant/tasks",
     "component": "LazyComponent"
   },
   {
-    "name": "知识库管理",
-    "path": "/knowledge-base",
-    "component": "LazyComponent"
-  },
-  {
-    "name": "Ragflow聊天",
-    "path": "/ragflow-chat",
-    "component": "LazyComponent"
-  },
-  {
-    "name": "AI能力展示",
-    "path": "/ai-showcase",
+    "name": "AI 应用",
+    "path": "/smart-assistant/apps",
     "component": "LazyComponent"
   },
   {
@@ -255,6 +275,11 @@
     "component": "LazyComponent"
   },
   {
+    "name": "Ragflow聊天",
+    "path": "/ragflow-chat",
+    "component": "LazyComponent"
+  },
+  {
     "name": "Office助手",
     "path": "/office-assistant",
     "component": "LazyComponent"
@@ -262,6 +287,11 @@
   {
     "name": "文件分析",
     "path": "/file-analysis",
+    "component": "LazyComponent"
+  },
+  {
+    "name": "知识库管理",
+    "path": "/knowledge-base",
     "component": "LazyComponent"
   },
   {

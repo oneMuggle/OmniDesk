@@ -115,6 +115,34 @@ jobs:
   security:
     runs-on: ubuntu-latest
     timeout-minutes: 10
+    # 接受风险的 CVE(修复版需 Python ≥3.11 或对应上游已 EOL):
+    # - Django 4.2(2026-04 EOL):8 个无 4.2 补丁
+    # - DRF 3.17.2:3 个(修复版 3.18.2 需 Python ≥3.11)
+    # - Pillow 12.3.0:42 个(修复版 13.0.0 需 Python ≥3.11)
+    # - PyJWT 2.13.0:15 个(修复版 2.14+/2.15+ 需 Python ≥3.11)
+    # - soupsieve 2.10:3 个(修复版 3.0.2+ 需 Python ≥3.11)
+    # 升级跟踪:Python 3.10 → 3.11 迁移(待立项)
+    env:
+      PIP_AUDIT_IGNORES: >-
+        CVE-2026-48587 CVE-2026-6873 CVE-2026-8404 CVE-2026-48588
+        CVE-2026-53877 CVE-2026-53878 PYSEC-2026-3717 PYSEC-2026-4035
+        CVE-2026-114136 CVE-2026-114137 CVE-2026-114138
+        PYSEC-2026-4326 PYSEC-2026-4327 PYSEC-2026-4328 PYSEC-2026-4329
+        PYSEC-2026-4330 PYSEC-2026-4331 PYSEC-2026-4332 PYSEC-2026-4333
+        PYSEC-2026-4334 PYSEC-2026-4335 PYSEC-2026-4336 PYSEC-2026-4337
+        PYSEC-2026-4338 PYSEC-2026-4339 PYSEC-2026-4340 PYSEC-2026-4341
+        PYSEC-2026-4342 PYSEC-2026-4343 PYSEC-2026-4363
+        CVE-2026-96638 CVE-2026-96640 CVE-2026-96778 GHSA-78g4-xqwv-q3g8
+        CVE-2026-112390 CVE-2026-112391 CVE-2026-112393 CVE-2026-112395
+        CVE-2026-112399 CVE-2026-112400 CVE-2026-112401 CVE-2026-112404
+        CVE-2026-112406 CVE-2026-112891 CVE-2026-112892 CVE-2026-112893
+        CVE-2026-112894 CVE-2026-112895 CVE-2026-112897 CVE-2026-112899
+        CVE-2026-112900 CVE-2026-128066 CVE-2026-128067
+        PYSEC-2026-4140 PYSEC-2026-4141 PYSEC-2026-4142 PYSEC-2026-4143
+        PYSEC-2026-4144 PYSEC-2026-4145 PYSEC-2026-4146 PYSEC-2026-4147
+        PYSEC-2026-4148 PYSEC-2026-4149 PYSEC-2026-4150 PYSEC-2026-4151
+        PYSEC-2026-4152 PYSEC-2026-4183 GHSA-pxh4-856f-4h89
+        CVE-2026-126190 CVE-2026-126191 CVE-2026-126193
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
@@ -126,15 +154,17 @@ jobs:
       - name: Bandit scan (Python code static analysis)
         run: bandit -r omni_desk_backend/ -ll --skip B101
       - name: pip-audit (Python dependency vulnerability scan)
-        # Django 4.2 已于 2026-04 EOL,以下 7 个 CVE/PYSEC 无 4.2 补丁(修复版在
-        # Django 5.2.15/5.2.16 / 6.0.6/6.0.7),属接受风险 + TODO 跟踪升级。
-        # 升级项目见 docs/superpowers/specs/ 下 Django 升级专项(待立项)。
-        run: pip-audit -r omni_desk_backend/requirements-prod.txt --strict --ignore-vuln CVE-2026-48587 --ignore-vuln CVE-2026-6873 --ignore-vuln CVE-2026-8404 --ignore-vuln CVE-2026-48588 --ignore-vuln CVE-2026-53877 --ignore-vuln CVE-2026-53878 --ignore-vuln PYSEC-2026-3717
+        run: |
+          FLAGS=()
+          for v in $PIP_AUDIT_IGNORES; do FLAGS+=(--ignore-vuln "$v"); done
+          pip-audit -r omni_desk_backend/requirements-prod.txt --strict "${FLAGS[@]}"
       - name: pip-audit advisory (high+ non-blocking)
         continue-on-error: true
         run: |
           echo "ℹ️ Advisory-only scan for high+ severity (not blocking)"
-          pip-audit -r omni_desk_backend/requirements-prod.txt --ignore-vuln CVE-2026-48587 --ignore-vuln CVE-2026-6873 --ignore-vuln CVE-2026-8404 --ignore-vuln CVE-2026-48588 --ignore-vuln CVE-2026-53877 --ignore-vuln CVE-2026-53878 --ignore-vuln PYSEC-2026-3717 || echo "⚠️ High+ vulnerabilities present (see output above); tracked separately"
+          FLAGS=()
+          for v in $PIP_AUDIT_IGNORES; do FLAGS+=(--ignore-vuln "$v"); done
+          pip-audit -r omni_desk_backend/requirements-prod.txt "${FLAGS[@]}" || echo "⚠️ High+ vulnerabilities present (see output above); tracked separately"
 
   # ─── Frontend ───
   lint-frontend:
@@ -253,6 +283,15 @@ jobs:
     timeout-minutes: 15
     steps:
       - uses: actions/checkout@v4
+      - name: Prepare offline bundle env file
+        working-directory: ./deployment/docker
+        # upgrade_state.sh 的 enter_safe_stop 用
+        # `docker compose --env-file .env.production stop` 做 best-effort 停服。
+        # 仓库只带 .env.production.example;缺该文件时 Compose 直接报
+        # "couldn't find env file",stop 全部失败 → enter_safe_stop 返回非零 →
+        # test_upgrade_failure_recovery.sh 的 R9 在 `set -e` 下提前退出。
+        # 真实离线包里 .env.production 由 install.sh 生成,这里等价补齐。
+        run: cp .env.production.example .env.production
       - name: Run shell unit tests (deployment reliability)
         working-directory: ./deployment/docker
         run: |

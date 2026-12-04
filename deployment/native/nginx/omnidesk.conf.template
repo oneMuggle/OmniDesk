@@ -1,0 +1,123 @@
+# OmniDesk 原生部署 nginx 站点配置
+#
+# 由 deployment/native/scripts/install.sh 渲染到 /etc/nginx/conf.d/omnidesk.conf
+# 占位符:
+#   @OMNIDESK_ROOT@        安装根目录(默认 /opt/omnidesk)
+#   @NGINX_SERVER_NAME@    server_name(默认 _)
+#   @NGINX_HTTP_PORT@      监听端口(默认 80)
+#   @NGINX_HTTPS_PORT@     HTTPS 监听端口(默认 443,仅在启用 HTTPS 时生成 server 块)
+#   @SSL_CERT_PATH@        证书路径(默认 /etc/nginx/ssl/server.crt)
+#   @SSL_KEY_PATH@         私钥路径(默认 /etc/nginx/ssl/server.key)
+
+server {
+    listen @NGINX_HTTP_PORT@;
+    server_name @NGINX_SERVER_NAME@;
+    client_max_body_size 100m;
+    keepalive_timeout 65;
+
+    # Security headers
+    add_header X-Content-Type-Options nosniff always;
+    add_header X-Frame-Options SAMEORIGIN always;
+    add_header Referrer-Policy strict-origin-when-cross-origin always;
+
+    # Django 静态文件服务(Admin 后台等)
+    location /django-static/ {
+        proxy_pass http://127.0.0.1:8000;
+        proxy_set_header Host $http_host;
+        expires 7d;
+        add_header Cache-Control "public";
+    }
+
+    # 媒体文件服务(Django MEDIA_ROOT,原生链路指向 shared/media)
+    location /media/ {
+        proxy_pass http://127.0.0.1:8000;
+        proxy_set_header Host $http_host;
+        expires 7d;
+        add_header Cache-Control "public";
+    }
+
+    # 前端 React 应用
+    location / {
+        root @OMNIDESK_ROOT@/current/frontend/build;
+        index index.html index.htm;
+        try_files $uri $uri/ /index.html;
+    }
+
+    # API 反向代理
+    location /api/ {
+        proxy_pass http://127.0.0.1:8000;
+        proxy_set_header Host $http_host;
+        proxy_set_header X-Real-IP $remote_addr;
+        proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+        proxy_set_header X-Forwarded-Proto $scheme;
+        proxy_redirect off;
+    }
+
+    # Django Admin 反向代理
+    location /admin/ {
+        proxy_pass http://127.0.0.1:8000;
+        proxy_set_header Host $http_host;
+        proxy_set_header X-Real-IP $remote_addr;
+        proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+        proxy_set_header X-Forwarded-Proto $scheme;
+        proxy_redirect off;
+    }
+
+    gzip on;
+    gzip_vary on;
+    gzip_proxied any;
+    gzip_comp_level 6;
+    gzip_types text/plain text/css application/json application/javascript text/xml application/xml text/xml+rss text/javascript;
+}
+
+# ─── HTTPS server ───────────────────────────────────────────
+# 启用条件:env 中 USE_HTTPS=true。install.sh 会连同下面的 server 块一起放开注释。
+#
+# Windows 7 兼容:仅启用 TLSv1.2 / TLSv1.3
+# 自签证书生成:
+#   openssl req -x509 -nodes -days 3650 -newkey rsa:2048 \
+#     -keyout @SSL_KEY_PATH@ -out @SSL_CERT_PATH@ -subj "/CN=localhost"
+#
+# server {
+#     listen @NGINX_HTTPS_PORT@ ssl http2;
+#     server_name @NGINX_SERVER_NAME@;
+#
+#     ssl_protocols TLSv1.2 TLSv1.3;
+#     ssl_prefer_server_ciphers off;
+#     ssl_session_cache shared:SSL:10m;
+#     ssl_session_timeout 10m;
+#     ssl_certificate @SSL_CERT_PATH@;
+#     ssl_certificate_key @SSL_KEY_PATH@;
+#
+#     add_header Strict-Transport-Security "max-age=31536000; includeSubDomains" always;
+#
+#     location /django-static/ {
+#         proxy_pass http://127.0.0.1:8000;
+#         proxy_set_header Host $http_host;
+#     }
+#
+#     location /media/ {
+#         proxy_pass http://127.0.0.1:8000;
+#         proxy_set_header Host $http_host;
+#     }
+#
+#     location / {
+#         root @OMNIDESK_ROOT@/current/frontend/build;
+#         index index.html index.htm;
+#         try_files $uri $uri/ /index.html;
+#     }
+#
+#     location /api/ {
+#         proxy_pass http://127.0.0.1:8000;
+#         proxy_set_header Host $http_host;
+#         proxy_set_header X-Forwarded-Proto $scheme;
+#         proxy_redirect off;
+#     }
+#
+#     location /admin/ {
+#         proxy_pass http://127.0.0.1:8000;
+#         proxy_set_header Host $http_host;
+#         proxy_set_header X-Forwarded-Proto $scheme;
+#         proxy_redirect off;
+#     }
+# }

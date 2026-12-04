@@ -94,6 +94,10 @@ SECURE_PROXY_SSL_HEADER = ("HTTP_X_FORWARDED_PROTO", "https")
 # https://docs.djangoproject.com/en/3.2/howto/static-files/
 STATIC_ROOT = os.path.join(BASE_DIR, "staticfiles")
 
+# 与 base.py 保持一致的 MEDIA_ROOT 覆盖(见 base.py 中的说明)。
+# 生产环境由 systemd env 文件提供 OMNIDESK_MEDIA_ROOT=/opt/omnidesk/shared/media。
+MEDIA_ROOT = os.environ.get("OMNIDESK_MEDIA_ROOT", os.path.join(BASE_DIR, "media"))
+
 # Migration safety — migrations must be run explicitly via management commands
 # and are not auto-applied on app startup.
 

@@ -63,6 +63,7 @@
 | 44 | [智能助手真实编排验收报告](44-smart-assistant-real-orchestration-acceptance.md) | 智能助手真实编排、公开边界、确认重放、SSRF/RAGFlow 安全与离线部署验收记录 |
 | 45 | [模块目录](45-module-catalog.md) | 各业务模块的后端 app、前端入口、管理中心权限、评级与已知缺口；前端权限模型说明 |
 | 46 | [AI 能力目录](46-ai-capability-catalog.md) | 由代码自动生成：各 app 声明的 AI 工具集、工具类型、权限、数据范围与确认策略 |
+| 48 | [原生部署链路](48-native-deployment.md) | 非 Docker 部署：systemd + nginx + 版本目录软链，支持部署后直接改源码 |
 
 ### 新增功能点(待建章节预留编号)
 
