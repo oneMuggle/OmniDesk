@@ -103,7 +103,11 @@ class TestScheduleScopeLeak:
         # user_b 绑定 Personnel 后创建其名下排班;user_a 无 personnel → 任何排班都不可见。
         # R6-2 修正:旧 fixture 用固定未来日期 + ISO 字符串 query,而 ScheduleTool 只解析
         # 今天/明天/后天/昨天 → target 恒今天查不到行,测试虚过。改用今天数据 + "今天 值班"。
-        p_b = Personnel.objects.create(name="鲍勃测试", user_account=user_b)
+        # Django 5.0 起 QuerySet.create() 拒绝反向一对一字段作 kwargs,
+        # 改为先建 Personnel,再从 CustomUser.personnel 正向赋值建立反向可访问关系。
+        p_b = Personnel.objects.create(name="鲍勃测试")
+        user_b.personnel = p_b
+        user_b.save(update_fields=["personnel"])
         Schedule.objects.create(duty_date=timezone.now().date(), duty_person=p_b)
         result = ScheduleTool().execute(query="今天 值班", context=_self_ctx(user_a))
         assert result.get("found") is False
