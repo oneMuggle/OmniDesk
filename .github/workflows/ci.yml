@@ -253,6 +253,15 @@ jobs:
     timeout-minutes: 15
     steps:
       - uses: actions/checkout@v4
+      - name: Prepare offline bundle env file
+        working-directory: ./deployment/docker
+        # upgrade_state.sh 的 enter_safe_stop 用
+        # `docker compose --env-file .env.production stop` 做 best-effort 停服。
+        # 仓库只带 .env.production.example;缺该文件时 Compose 直接报
+        # "couldn't find env file",stop 全部失败 → enter_safe_stop 返回非零 →
+        # test_upgrade_failure_recovery.sh 的 R9 在 `set -e` 下提前退出。
+        # 真实离线包里 .env.production 由 install.sh 生成,这里等价补齐。
+        run: cp .env.production.example .env.production
       - name: Run shell unit tests (deployment reliability)
         working-directory: ./deployment/docker
         run: |
