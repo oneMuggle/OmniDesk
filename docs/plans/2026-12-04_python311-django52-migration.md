@@ -669,7 +669,7 @@ gh pr create --title "feat: Phase 2 — Django 5.2 LTS + DRF 3.18 + pip-audit �
 - pip-audit 忽略列表: 0 ✓
 
 ## Test plan
-- [ ] CI 10 个 job 全绿
+- [x] CI 10 个 job 全绿
 - [x] Docker integration test 通过
 - [x] 本地 pytest --cov=80 通过
 - [x] Django system check 无 ERROR
@@ -678,7 +678,7 @@ EOF
 )"
 ```
 
-- [ ] **Step 2: 监控 CI 直到全绿**
+- [x] **Step 2: 监控 CI 直到全绿**
 
 ```bash
 gh pr checks --watch
