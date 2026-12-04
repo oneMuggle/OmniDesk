@@ -1,6 +1,6 @@
 # Core Frameworks
-Django>=4.2.30,<5.0
-djangorestframework==3.17.2  # fixes PYSEC-2026-3827/3828
+Django>=5.2,<5.3
+djangorestframework>=3.18.2,<3.19  # 3.18.2+ 修复 PYSEC-2026-3827/3828
 gunicorn>=23.0.0
 
 # Authentication
