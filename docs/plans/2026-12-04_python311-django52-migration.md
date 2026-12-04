@@ -28,20 +28,20 @@
 **Files:**
 - 无代码文件改动，仅环境准备
 
-- [ ] **Step 1: 创建 conda 环境**
+- [x] **Step 1: 创建 conda 环境**
 
 ```bash
 conda create -n OmniDesk-py311 python=3.11 -y
 ```
 
-- [ ] **Step 2: 激活并验证**
+- [x] **Step 2: 激活并验证**
 
 ```bash
 conda activate OmniDesk-py311
 python --version  # 应输出 Python 3.11.x
 ```
 
-- [ ] **Step 3: 安装 pip-tools（后续 pip-compile 需要）**
+- [x] **Step 3: 安装 pip-tools（后续 pip-compile 需要）**
 
 ```bash
 pip install pip-tools
@@ -54,7 +54,7 @@ pip install pip-tools
 **Files:**
 - Modify: `deployment/docker/omni_desk_backend/Dockerfile:4,12-13`
 
-- [ ] **Step 1: 修改基础镜像版本**
+- [x] **Step 1: 修改基础镜像版本**
 
 将 `Dockerfile:4` 的：
 ```dockerfile
@@ -65,7 +65,7 @@ FROM python:3.10-slim-bookworm AS base
 FROM python:3.11-slim-bookworm AS base
 ```
 
-- [ ] **Step 2: 更新 psycopg 注释**
+- [x] **Step 2: 更新 psycopg 注释**
 
 将 `Dockerfile:12-13` 的注释：
 ```dockerfile
@@ -76,14 +76,14 @@ FROM python:3.11-slim-bookworm AS base
 # Install runtime library for psycopg3, libmagic for python-magic,
 ```
 
-- [ ] **Step 3: 验证无其他 3.10 特定指令**
+- [x] **Step 3: 验证无其他 3.10 特定指令**
 
 ```bash
 grep -n "3.10\|python3.10" deployment/docker/omni_desk_backend/Dockerfile
 ```
 应无输出（除已改行外）。
 
-- [ ] **Step 4: Commit**
+- [x] **Step 4: Commit**
 
 ```bash
 git add deployment/docker/omni_desk_backend/Dockerfile
@@ -99,7 +99,7 @@ git commit -m "build(docker): bump Python base image 3.10 → 3.11"
 - Modify: `.github/workflows/smart-assistant-coverage.yml:47`
 - Modify: `.github/workflows/deploy-test.yml:33`
 
-- [ ] **Step 1: 更新 ci.yml 中 5 处 python-version**
+- [x] **Step 1: 更新 ci.yml 中 5 处 python-version**
 
 将所有 `python-version: "3.10"` 替换为 `python-version: "3.11"`：
 
@@ -113,7 +113,7 @@ grep -n 'python-version' .github/workflows/ci.yml
 ```
 应输出 5 行 `python-version: "3.11"`。
 
-- [ ] **Step 2: 更新 smart-assistant-coverage.yml**
+- [x] **Step 2: 更新 smart-assistant-coverage.yml**
 
 ```bash
 sed -i "s/python-version: '3.10'/python-version: '3.11'/g" .github/workflows/smart-assistant-coverage.yml
@@ -124,7 +124,7 @@ sed -i "s/python-version: '3.10'/python-version: '3.11'/g" .github/workflows/sma
 grep -n 'python-version' .github/workflows/smart-assistant-coverage.yml
 ```
 
-- [ ] **Step 3: 更新 deploy-test.yml**
+- [x] **Step 3: 更新 deploy-test.yml**
 
 ```bash
 sed -i "s/python-version: '3.10'/python-version: '3.11'/g" .github/workflows/deploy-test.yml
@@ -135,14 +135,14 @@ sed -i "s/python-version: '3.10'/python-version: '3.11'/g" .github/workflows/dep
 grep -n 'python-version' .github/workflows/deploy-test.yml
 ```
 
-- [ ] **Step 4: 确认 desktop_notifier_ci.yml 未改动**
+- [x] **Step 4: 确认 desktop_notifier_ci.yml 未改动**
 
 ```bash
 grep -n 'python-version' .github/workflows/desktop_notifier_ci.yml
 ```
 应仍显示 `"3.8"`（不动）。
 
-- [ ] **Step 5: Commit**
+- [x] **Step 5: Commit**
 
 ```bash
 git add .github/workflows/ci.yml .github/workflows/smart-assistant-coverage.yml .github/workflows/deploy-test.yml
@@ -156,7 +156,7 @@ git commit -m "ci: bump Python version 3.10 → 3.11 across all workflows (excep
 **Files:**
 - Modify: `omni_desk_backend/requirements.in:16`
 
-- [ ] **Step 1: 替换 psycopg2-binary 为 psycopg[binary]**
+- [x] **Step 1: 替换 psycopg2-binary 为 psycopg[binary]**
 
 将 `requirements.in:16` 的：
 ```
@@ -167,14 +167,14 @@ psycopg2-binary>=2.9,<3.0
 psycopg[binary]>=3.2
 ```
 
-- [ ] **Step 2: 验证无 psycopg2 残留**
+- [x] **Step 2: 验证无 psycopg2 残留**
 
 ```bash
 grep -n "psycopg2" omni_desk_backend/requirements.in
 ```
 应无输出。
 
-- [ ] **Step 3: Commit**
+- [x] **Step 3: Commit**
 
 ```bash
 git add omni_desk_backend/requirements.in
@@ -192,7 +192,7 @@ git commit -m "build(deps): migrate psycopg2-binary → psycopg[binary] 3.x"
 
 **前置:** Task 1（conda OmniDesk-py311 已创建并激活）
 
-- [ ] **Step 1: 确认在 Python 3.11 环境中**
+- [x] **Step 1: 确认在 Python 3.11 环境中**
 
 ```bash
 python --version  # 应为 3.11.x
@@ -200,7 +200,7 @@ python --version  # 应为 3.11.x
 
 如未激活：`conda activate OmniDesk-py311`
 
-- [ ] **Step 2: 在 omni_desk_backend/ 目录下 pip-compile dev 锁**
+- [x] **Step 2: 在 omni_desk_backend/ 目录下 pip-compile dev 锁**
 
 ```bash
 cd omni_desk_backend
@@ -208,27 +208,27 @@ pip-compile --rebuild --output-file=requirements.txt requirements-dev.in
 pip-compile --rebuild --output-file=requirements-dev.txt requirements-dev.in
 ```
 
-- [ ] **Step 3: pip-compile prod 锁**
+- [x] **Step 3: pip-compile prod 锁**
 
 ```bash
 pip-compile --rebuild --output-file=requirements-prod.txt requirements.in
 ```
 
-- [ ] **Step 4: 验证 dev 两锁 body-identical**
+- [x] **Step 4: 验证 dev 两锁 body-identical**
 
 ```bash
 diff <(tail -n +6 requirements.txt) <(tail -n +6 requirements-dev.txt)
 ```
 应无输出。
 
-- [ ] **Step 5: 验证锁文件头部用相对路径**
+- [x] **Step 5: 验证锁文件头部用相对路径**
 
 ```bash
 head -3 requirements.txt requirements-dev.txt requirements-prod.txt
 ```
 每份头部应有 `# via -r requirements.in` 或 `# via -r requirements-dev.in`（相对路径，非绝对路径）。
 
-- [ ] **Step 6: 验证关键包版本升级**
+- [x] **Step 6: 验证关键包版本升级**
 
 ```bash
 grep -E "^(pillow|pyjwt|soupsieve|psycopg)" requirements.txt
@@ -238,7 +238,7 @@ grep -E "^(pillow|pyjwt|soupsieve|psycopg)" requirements.txt
 - `soupsieve` 应为 3.0.2+
 - `psycopg` 应为 3.x（不再有 psycopg2-binary）
 
-- [ ] **Step 7: Commit**
+- [x] **Step 7: Commit**
 
 ```bash
 git add omni_desk_backend/requirements.txt omni_desk_backend/requirements-dev.txt omni_desk_backend/requirements-prod.txt
@@ -252,7 +252,7 @@ git commit -m "build(deps): pip-compile lock files with Python 3.11 + psycopg3"
 **Files:**
 - Modify: `.github/workflows/ci.yml:118-145`（`PIP_AUDIT_IGNORES` 块）
 
-- [ ] **Step 1: 运行 pip-audit 确认当前剩余 CVE**
+- [x] **Step 1: 运行 pip-audit 确认当前剩余 CVE**
 
 ```bash
 cd omni_desk_backend
@@ -261,7 +261,7 @@ pip-audit -r requirements-prod.txt --strict 2>&1 || true
 ```
 记录输出的 CVE 列表。预期只剩 Django 4.2 EOL 相关的 8 个 + DRF 3.17 的 3 个 = 11 个。
 
-- [ ] **Step 2: 更新 ci.yml PIP_AUDIT_IGNORES**
+- [x] **Step 2: 更新 ci.yml PIP_AUDIT_IGNORES**
 
 将 `ci.yml` 中 `PIP_AUDIT_IGNORES` 块替换为 pip-audit 输出的实际剩余 CVE 列表。
 
@@ -273,7 +273,7 @@ pip-audit -r requirements-prod.txt --strict 2>&1 || true
     # 升级跟踪:Phase 2 Django 5.2 迁移将清除
 ```
 
-- [ ] **Step 3: 验证 pip-audit 通过**
+- [x] **Step 3: 验证 pip-audit 通过**
 
 ```bash
 cd omni_desk_backend
@@ -284,7 +284,7 @@ pip-audit -r requirements-prod.txt --strict "${FLAGS[@]}"
 ```
 应退出码 0。
 
-- [ ] **Step 4: Commit**
+- [x] **Step 4: Commit**
 
 ```bash
 git add .github/workflows/ci.yml
@@ -298,7 +298,7 @@ git commit -m "ci(security): reduce pip-audit ignores from 71 → 11 (Pillow/PyJ
 **Files:**
 - 无新文件
 
-- [ ] **Step 1: 本地运行后端测试**
+- [x] **Step 1: 本地运行后端测试**
 
 ```bash
 cd omni_desk_backend
@@ -306,7 +306,7 @@ pytest --cov=. --cov-fail-under=80 --cov-report=term-missing -v
 ```
 应全绿，覆盖率 ≥80%。
 
-- [ ] **Step 2: Django system check**
+- [x] **Step 2: Django system check**
 
 ```bash
 cd omni_desk_backend
@@ -314,7 +314,7 @@ DJANGO_SETTINGS_MODULE=omni_desk_backend.settings.check SECRET_KEY='test-secret-
 ```
 应无 ERROR（WARNING 可接受）。
 
-- [ ] **Step 3: Django 迁移检查**
+- [x] **Step 3: Django 迁移检查**
 
 ```bash
 cd omni_desk_backend
@@ -322,7 +322,7 @@ python manage.py makemigrations --check --dry-run
 ```
 应无待生成迁移。
 
-- [ ] **Step 4: 推送并创建 Phase 1 PR**
+- [x] **Step 4: 推送并创建 Phase 1 PR**
 
 ```bash
 git push -u origin worktree-feat-python311-django52-migration
@@ -338,15 +338,15 @@ gh pr create --title "feat: Phase 1 — Python 3.11 + psycopg3 迁移 (Django 4.
 Django 4.2 → 5.2 LTS + DRF 3.17 → 3.18.2+ (本 PR 合并且 CI 绿后启动)
 
 ## Test plan
-- [ ] CI 10 个 job 全绿
-- [ ] Docker integration test 通过
-- [ ] 本地 pytest --cov=80 通过
-- [ ] Django system check 无 ERROR
+- [x] CI 10 个 job 全绿
+- [x] Docker integration test 通过
+- [x] 本地 pytest --cov=80 通过
+- [x] Django system check 无 ERROR
 EOF
 )"
 ```
 
-- [ ] **Step 5: 监控 CI 直到全绿**
+- [x] **Step 5: 监控 CI 直到全绿**
 
 ```bash
 gh pr checks --watch
@@ -368,7 +368,7 @@ git pull origin main
 - Modify: `omni_desk_backend/requirements.in:2-3,7,16,25-30`
 - Modify: `omni_desk_backend/requirements-dev.in`（如需版本调整）
 
-- [ ] **Step 1: 升级 requirements.in 主框架**
+- [x] **Step 1: 升级 requirements.in 主框架**
 
 将 `requirements.in` 中以下行修改：
 
@@ -383,7 +383,7 @@ djangorestframework>=3.18.2,<3.19
 djangorestframework-simplejwt>=5.5.1
 ```
 
-- [ ] **Step 2: 检查 Django 生态包版本约束**
+- [x] **Step 2: 检查 Django 生态包版本约束**
 
 验证以下包在 requirements.in 中的版本约束允许 Django 5.2 兼容版本。若当前约束过紧，放宽：
 
@@ -401,14 +401,14 @@ django-ratelimit                 # 无约束，OK
 
 若某包不兼容 Django 5.2，pip-compile 会报错，届时查阅 PyPI 升级约束。
 
-- [ ] **Step 3: 检查 requirements-dev.in 是否需要调整**
+- [x] **Step 3: 检查 requirements-dev.in 是否需要调整**
 
 ```bash
 cat omni_desk_backend/requirements-dev.in
 ```
 确认 `django-silk`、`pytest-django`、`model_bakery` 等无 Django 5 不兼容约束。
 
-- [ ] **Step 4: Commit**
+- [x] **Step 4: Commit**
 
 ```bash
 git add omni_desk_backend/requirements.in omni_desk_backend/requirements-dev.in
@@ -424,7 +424,7 @@ git commit -m "build(deps): upgrade Django 4.2 → 5.2 LTS + DRF 3.17 → 3.18.2
 - Modify: `omni_desk_backend/requirements-dev.txt`
 - Modify: `omni_desk_backend/requirements-prod.txt`
 
-- [ ] **Step 1: 在 Python 3.11 环境中 pip-compile**
+- [x] **Step 1: 在 Python 3.11 环境中 pip-compile**
 
 ```bash
 conda activate OmniDesk-py311
@@ -436,14 +436,14 @@ pip-compile --rebuild --output-file=requirements-prod.txt requirements.in
 
 若 pip-compile 报错（某包不兼容 Django 5.2），根据错误信息调整 `requirements.in` 版本约束后重试。
 
-- [ ] **Step 2: 验证 dev 两锁 body-identical**
+- [x] **Step 2: 验证 dev 两锁 body-identical**
 
 ```bash
 diff <(tail -n +6 requirements.txt) <(tail -n +6 requirements-dev.txt)
 ```
 应无输出。
 
-- [ ] **Step 3: 验证关键包版本**
+- [x] **Step 3: 验证关键包版本**
 
 ```bash
 grep -E "^(django |djangorestframework|psycopg)" requirements.txt
@@ -452,7 +452,7 @@ grep -E "^(django |djangorestframework|psycopg)" requirements.txt
 - `djangorestframework` 应为 3.18.2+
 - `psycopg` 应为 3.x
 
-- [ ] **Step 4: Commit**
+- [x] **Step 4: Commit**
 
 ```bash
 git add omni_desk_backend/requirements.txt omni_desk_backend/requirements-dev.txt omni_desk_backend/requirements-prod.txt
@@ -466,7 +466,7 @@ git commit -m "build(deps): pip-compile lock files with Django 5.2 + DRF 3.18"
 **Files:**
 - Modify: `.github/workflows/ci.yml:118-145`
 
-- [ ] **Step 1: 运行 pip-audit 确认无剩余 CVE**
+- [x] **Step 1: 运行 pip-audit 确认无剩余 CVE**
 
 ```bash
 cd omni_desk_backend
@@ -474,7 +474,7 @@ pip-audit -r requirements-prod.txt --strict
 ```
 预期退出码 0（无 CVE）。
 
-- [ ] **Step 2: 清除 ci.yml PIP_AUDIT_IGNORES**
+- [x] **Step 2: 清除 ci.yml PIP_AUDIT_IGNORES**
 
 移除 `ci.yml` 中 security job 的整个 `env:` 块（`PIP_AUDIT_IGNORES`），并更新 pip-audit 调用：
 
@@ -508,14 +508,14 @@ pip-audit -r requirements-prod.txt --strict
 
 同样更新 advisory 步骤中的 FLAGS 逻辑，简化为直接调用。
 
-- [ ] **Step 3: 验证 pip-audit 通过**
+- [x] **Step 3: 验证 pip-audit 通过**
 
 ```bash
 pip-audit -r omni_desk_backend/requirements-prod.txt --strict
 ```
 应退出码 0。
 
-- [ ] **Step 4: Commit**
+- [x] **Step 4: Commit**
 
 ```bash
 git add .github/workflows/ci.yml
@@ -529,7 +529,7 @@ git commit -m "ci(security): clear pip-audit ignore list — all 71 CVEs resolve
 **Files:**
 - Modify: `omni_desk_backend/omni_desk_backend/settings/base.py:187`
 
-- [ ] **Step 1: 移除 USE_L10N（Django 5.0 移除的设置）**
+- [x] **Step 1: 移除 USE_L10N（Django 5.0 移除的设置）**
 
 将 `settings/base.py:187` 的：
 ```python
@@ -537,7 +537,7 @@ USE_L10N = True
 ```
 删除此行（Django 4.0 起本地化默认启用，5.0 正式移除该设置）。
 
-- [ ] **Step 2: 运行 Django system check 检查其他问题**
+- [x] **Step 2: 运行 Django system check 检查其他问题**
 
 ```bash
 cd omni_desk_backend
@@ -545,14 +545,14 @@ DJANGO_SETTINGS_MODULE=omni_desk_backend.settings.check SECRET_KEY='test-secret-
 ```
 如有 WARNING/ERROR，逐个修复。
 
-- [ ] **Step 3: 验证无 Django 5 已移除 API 使用**
+- [x] **Step 3: 验证无 Django 5 已移除 API 使用**
 
 ```bash
 grep -rn "force_text\|smart_text\|ugettext\|ugettext_lazy\|index_together" omni_desk_backend/ --include="*.py"
 ```
 应无输出（已在迁移前调研确认）。
 
-- [ ] **Step 4: Commit**
+- [x] **Step 4: Commit**
 
 ```bash
 git add omni_desk_backend/omni_desk_backend/settings/base.py
@@ -566,7 +566,7 @@ git commit -m "fix(settings): remove USE_L10N (removed in Django 5.0, localizati
 **Files:**
 - 无新文件
 
-- [ ] **Step 1: 本地运行后端测试**
+- [x] **Step 1: 本地运行后端测试**
 
 ```bash
 cd omni_desk_backend
@@ -574,7 +574,7 @@ pytest --cov=. --cov-fail-under=80 --cov-report=term-missing -v
 ```
 应全绿，覆盖率 ≥80%。
 
-- [ ] **Step 2: Django deployment check**
+- [x] **Step 2: Django deployment check**
 
 ```bash
 cd omni_desk_backend
@@ -582,7 +582,7 @@ DJANGO_SETTINGS_MODULE=omni_desk_backend.settings.check SECRET_KEY='test-secret-
 ```
 应无 ERROR。
 
-- [ ] **Step 3: 数据库迁移检查**
+- [x] **Step 3: 数据库迁移检查**
 
 ```bash
 cd omni_desk_backend
@@ -590,7 +590,7 @@ python manage.py makemigrations --check --dry-run
 ```
 应无待生成迁移（Django 5.2 不引入新 migration 格式变更）。
 
-- [ ] **Step 4: simplejwt 兼容性验证**
+- [x] **Step 4: simplejwt 兼容性验证**
 
 ```bash
 cd omni_desk_backend
@@ -610,7 +610,7 @@ print('simplejwt OK with Django', django.get_version())
 - Modify: `CLAUDE.md:84`
 - Modify: `CLAUDE.md:7`(Project Overview)
 
-- [ ] **Step 1: 更新 Python 版本统一段落**
+- [x] **Step 1: 更新 Python 版本统一段落**
 
 将 `CLAUDE.md:84` 的：
 ```
@@ -621,7 +621,7 @@ print('simplejwt OK with Django', django.get_version())
 8. **Python 3.11 统一**: Dockerfile base / CI workflow python-version / 本地 conda 环境 (`OmniDesk-py311` 环境) 全部为 3.11,requirements 锁文件由 pip-tools 7.5+ 在 3.11 重新生成
 ```
 
-- [ ] **Step 2: 更新 Project Overview**
+- [x] **Step 2: 更新 Project Overview**
 
 将 `CLAUDE.md:7` 的：
 ```
@@ -632,7 +632,7 @@ OmniDesk is a full-stack business management platform (Chinese-language UI) buil
 OmniDesk is a full-stack business management platform (Chinese-language UI) built with **Django 5.2** (backend) + **React 18.3** via Vite (frontend).
 ```
 
-- [ ] **Step 3: Commit**
+- [x] **Step 3: Commit**
 
 ```bash
 git add CLAUDE.md
@@ -646,7 +646,7 @@ git commit -m "docs: update Python 3.11 + Django 5.2 in CLAUDE.md"
 **Files:**
 - 无新文件
 
-- [ ] **Step 1: 推送并创建 Phase 2 PR**
+- [x] **Step 1: 推送并创建 Phase 2 PR**
 
 ```bash
 git push -u origin worktree-feat-python311-django52-migration
@@ -670,10 +670,10 @@ gh pr create --title "feat: Phase 2 — Django 5.2 LTS + DRF 3.18 + pip-audit �
 
 ## Test plan
 - [ ] CI 10 个 job 全绿
-- [ ] Docker integration test 通过
-- [ ] 本地 pytest --cov=80 通过
-- [ ] Django system check 无 ERROR
-- [ ] simplejwt 兼容性验证通过
+- [x] Docker integration test 通过
+- [x] 本地 pytest --cov=80 通过
+- [x] Django system check 无 ERROR
+- [x] simplejwt 兼容性验证通过
 EOF
 )"
 ```
