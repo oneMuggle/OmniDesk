@@ -1,6 +1,6 @@
 # OmniDesk: 集成化业务管理平台
 
-> 全栈业务管理平台(Django 4.2 + React 18 + Vite 5)。面向组织级场景,覆盖排班、试验、会议室、传感器、备忘录、公告、新闻、项目、合规、人员、智能助手、AI 应用、文档库与发布管理。
+> 全栈业务管理平台(Django 5.2 + React 18 + Vite 5)。面向组织级场景,覆盖排班、试验、会议室、传感器、备忘录、公告、新闻、项目、合规、人员、智能助手、AI 应用、文档库与发布管理。
 > 当前版本: `0.7.0-alpha.2`(alpha 渠道)
 
 ## 项目特性
@@ -76,11 +76,11 @@ OmniDesk/
 
 ## 先决条件
 
-- **Python 3.10**(与 Dockerfile、CI、conda 环境统一)
+- **Python 3.11**(与 Dockerfile、CI、conda 环境统一)
 - **Node.js 18+**(Vite 5 要求)
 - **PostgreSQL 13+** 与 **Redis 6+**(Celery 任务、缓存依赖)
 - **Docker / Docker Compose**(生产 / 离线部署;dev 也可绕过)
-- **Conda 环境**:`omni_desk`(避免污染 base)
+- **Conda 环境**:`OmniDesk-py311`(避免污染 base)
 
 > ⚠️ 项目对 Windows 7 + Chrome 109 浏览器做了兼容性测试(技术手册第 22 章)。
 > 离线/内网部署约束见技术手册第 23 章。
@@ -90,9 +90,9 @@ OmniDesk/
 ### 一、环境准备
 
 ```bash
-# 创建并激活 conda 环境(Python 3.10)
-conda create -n omni_desk python=3.10 -y
-conda activate omni_desk
+# 创建并激活 conda 环境(Python 3.11)
+conda create -n OmniDesk-py311 python=3.11 -y
+conda activate OmniDesk-py311
 
 # 克隆仓库
 git clone <repo-url> OmniDesk

@@ -67,11 +67,11 @@ bash deploy_offline.sh rollback
 - **离线镜像 tag**: `omni-desk-{backend,frontend}-prod:v{VERSION}`(本地名)
 - **自动 retag**: `build_and_export.sh` 在 docker save 前同时打 GHCR 全名 tag,让离线包加载后 compose 直接用 GHCR 名
 
-### 6.2 Python 3.10 统一
-- Dockerfile base: `python:3.10-slim-bookworm`
-- CI workflow: `python-version: '3.10'`
-- 本地 conda 环境: `omni_desk` 环境
-- 锁文件 `requirements-prod.txt` / `requirements.txt` 用 pip-tools 7.5+ 在 Py3.10 重新生成
+### 6.2 Python 3.11 统一
+- Dockerfile base: `python:3.11-slim-bookworm`
+- CI workflow: `python-version: '3.11'`
+- 本地 conda 环境: `OmniDesk-py311` 环境
+- 锁文件 `requirements-prod.txt` / `requirements.txt` 用 pip-tools 7.7+ 在 Py3.11 重新生成
 - **不再使用 :latest** — 严禁在生产中用 latest tag
 
 ### 6.3 镜像打包统一

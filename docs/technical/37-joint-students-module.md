@@ -193,7 +193,7 @@ PR #391 修改了 `omni_desk_backend/celery.py`,生产部署后**必须重启 Ce
 
 ### 5.3 已知风险
 
-- **Django 4.2 EOL**: Django 4.2 已于 2026-04 EOL,本模块运行在含多个已知 CVE 的版本上。已在 CI 中通过 `pip-audit --ignore-vuln` 包含 `PYSEC-2026-3717` 等白名单临时绕过。Django 4.2 → 5.x 升级专项需在 `docs/superpowers/specs/` 立项后单独处理。
+- **Django 4.2 EOL**: Django 4.2 已于 2026-04 EOL。已通过 `docs/superpowers/specs/2026-12-04-python311-django52-migration-design.md` 专项迁移到 Django 5.2 LTS(2026-12),CI 的 pip-audit 忽略列表随之清零,原 `PYSEC-2026-3717` 等白名单绕过已移除。
 - **归档分支回溯**: 完整实现历史(2026-07-28, 10 个 commit)保留在 `origin/archive/joint-students-module` 分支,主实施见证是 PR #391。
 
 ---
@@ -202,4 +202,3 @@ PR #391 修改了 `omni_desk_backend/celery.py`,生产部署后**必须重启 Ce
 
 - ⏭ 前端 19 个文件实现(独立 PR)
 - ⏭ 用户手册章节(后端稳定后再写)
-- ⏭ Django 4.2 EOL 升级专项

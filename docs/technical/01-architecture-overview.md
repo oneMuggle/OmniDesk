@@ -2,13 +2,13 @@
 
 ## 1. 项目概述
 
-OmniDesk 是一个全栈业务管理平台（中文 UI），采用 **Django 4.2**（后端）+ **React 18.3** via CRA（前端）。
+OmniDesk 是一个全栈业务管理平台（中文 UI），采用 **Django 5.2**（后端）+ **React 18.3** via CRA（前端）。
 
 ### 技术栈
 
 | 层 | 技术 | 说明 |
 |----|------|------|
-| 后端 | Django 4.2 + DRF | REST API，JWT 认证 |
+| 后端 | Django 5.2 + DRF | REST API，JWT 认证 |
 | 前端 | React 18.3 + CRA | Ant Design 5 + MUI 双 UI 库 |
 | 数据库 | PostgreSQL 14 | 主数据库 |
 | 缓存/队列 | Redis 7 | Celery 消息队列 + 缓存 |

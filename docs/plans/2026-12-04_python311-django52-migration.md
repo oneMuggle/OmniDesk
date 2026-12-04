@@ -609,6 +609,15 @@ print('simplejwt OK with Django', django.get_version())
 **Files:**
 - Modify: `CLAUDE.md:84`
 - Modify: `CLAUDE.md:7`(Project Overview)
+- Modify: `AGENTS.md:65`(Django 版本)
+- Modify: `README.md:3,79,83,93-95`(Django/Python 版本 + conda 环境名)
+- Modify: `docs/technical/01-architecture-overview.md:5,11`
+- Modify: `docs/technical/23-offline-deployment.md:70-74`
+- Modify: `docs/technical/24-security-checklist.md:113`
+- Modify: `docs/technical/28-smart-assistant-coverage-roadmap.md:117`
+- Modify: `docs/technical/31-paperless-integration.md:44`(架构图)
+- Modify: `docs/technical/37-joint-students-module.md:196,205`
+- Modify: `docs/mcp-module-health-audit.md:81`(P1-4 建议项标记已完成)
 
 - [x] **Step 1: 更新 Python 版本统一段落**
 
@@ -618,7 +627,7 @@ print('simplejwt OK with Django', django.get_version())
 ```
 改为：
 ```
-8. **Python 3.11 统一**: Dockerfile base / CI workflow python-version / 本地 conda 环境 (`OmniDesk-py311` 环境) 全部为 3.11,requirements 锁文件由 pip-tools 7.5+ 在 3.11 重新生成
+8. **Python 3.11 统一**: Dockerfile base / CI workflow python-version / 本地 conda 环境 (`OmniDesk-py311` 环境) 全部为 3.11,requirements 锁文件由 pip-tools 7.7+ 在 3.11 重新生成
 ```
 
 - [x] **Step 2: 更新 Project Overview**
@@ -632,11 +641,30 @@ OmniDesk is a full-stack business management platform (Chinese-language UI) buil
 OmniDesk is a full-stack business management platform (Chinese-language UI) built with **Django 5.2** (backend) + **React 18.3** via Vite (frontend).
 ```
 
-- [x] **Step 3: Commit**
+- [x] **Step 3: 更新 AGENTS.md**
+
+将 `AGENTS.md:65` 的 "**Backend**: Django 4.2, DRF, ..." 改为 "**Backend**: Django 5.2, DRF, ..."。
+
+- [x] **Step 4: 更新 README.md 与 docs/technical/ 相关章节**
+
+spec 明确要求 `docs/technical/` "在相关章节更新 Python/Django 版本说明",Task 13 原文本仅覆盖 CLAUDE.md/AGENTS.md,此处补齐 spec 覆盖面:
+
+- `README.md:3` "Django 4.2" → "Django 5.2";`:79` "Python 3.10" → "Python 3.11";`:83` conda 环境 `omni_desk` → `OmniDesk-py311`;`:93-95` `conda create -n omni_desk python=3.10` → `conda create -n OmniDesk-py311 python=3.11`
+- `docs/technical/01-architecture-overview.md:5,11` "Django 4.2" → "Django 5.2"
+- `docs/technical/23-offline-deployment.md:70-74` "6.2 Python 3.10 统一" → "6.2 Python 3.11 统一",Dockerfile base / CI python-version / conda 环境名 / pip-tools 7.7+ 同步
+- `docs/technical/24-security-checklist.md:113` "major 级(Django 4.2 → 5.x)" → "(Django 5.2 → 6.x)"
+- `docs/technical/28-smart-assistant-coverage-roadmap.md:117` CI 片段 `python-version: '3.10'` → `'3.11'`
+- `docs/technical/31-paperless-integration.md:44` 架构图 "OmniDesk 后端 (Django 4.2 + DRF)" → "Django 5.2 + DRF"
+- `docs/technical/37-joint-students-module.md:196` Django 4.2 EOL 风险项改写为已迁移到 5.2 LTS + pip-audit 忽略列表清零;`:205` 移除已完成的"Django 4.2 EOL 升级专项"后续工作条目
+- `docs/mcp-module-health-audit.md:81` P1-4 的升级建议按该文档自身体例(删除线 + "已于 <日期> 完成")标记为已由本次迁移完成
+
+> 说明:`docs/technical/34-smart-assistant-perf-benchmark.md` 与 `44-smart-assistant-real-orchestration-acceptance.md` 中的 Python 3.10 / Django 4.2 属**历史基准与验收记录**(标注了具体日期与环境),改写会篡改当时实测数据的归属,按"记录即事实"原则保留原文。
+
+- [x] **Step 5: Commit**
 
 ```bash
-git add CLAUDE.md
-git commit -m "docs: update Python 3.11 + Django 5.2 in CLAUDE.md"
+git add CLAUDE.md AGENTS.md README.md docs/technical/
+git commit -m "docs: update Python 3.11 + Django 5.2 across README and docs/technical"
 ```
 
 ---
