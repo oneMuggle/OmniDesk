@@ -57,7 +57,7 @@ coverage[toml]==7.18.0
     #   pytest-cov
 cron-descriptor==1.4.5
     # via django-celery-beat
-cryptography==51.0.0
+cryptography==51.0.1
     # via
     #   -r requirements.in
     #   pdfminer-six
@@ -127,7 +127,7 @@ gunicorn==27.0.1
     # via -r requirements.in
 holidays==0.109
     # via -r requirements.in
-idna==3.20
+idna==3.21
     # via requests
 inflection==0.5.1
     # via pytest-factoryboy
@@ -304,7 +304,7 @@ types-redis==4.6.0.20241004
     # via -r requirements-dev.in
 types-requests==2.33.0.20261030
     # via -r requirements-dev.in
-types-setuptools==84.2.0.20261122
+types-setuptools==84.2.0.20261204
     # via types-cffi
 typing-extensions==4.16.0
     # via
