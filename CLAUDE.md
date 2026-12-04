@@ -4,7 +4,7 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 
 ## Project Overview
 
-OmniDesk is a full-stack business management platform (Chinese-language UI) built with **Django 4.2** (backend) + **React 18.3** via Vite (frontend). Backend runs on port 8000, frontend on port 3000 (proxied).
+OmniDesk is a full-stack business management platform (Chinese-language UI) built with **Django 5.2** (backend) + **React 18.3** via Vite (frontend). Backend runs on port 8000, frontend on port 3000 (proxied).
 
 ## Essential Commands
 
@@ -81,7 +81,7 @@ AI 工具：各 app 在 `ai_tools.py` 中用 `@toolset` + `ToolSpec` 声明，`s
 5. **No root package.json**: 根目录 `package.json` / `package-lock.json` 已被 `.gitignore` 显式排除;若新成员看到说明"有 Vue 依赖"的历史信息,请忽略(该状态已在 2026-06 清理)
 6. **Django settings**: `manage.py` uses `settings.local` by default; production 部署用 `DJANGO_SETTINGS_MODULE=omni_desk_backend.settings.production` 显式切换
 7. **Backend requires PostgreSQL + Redis** for full functionality (Celery tasks)
-8. **Python 3.10 统一**: Dockerfile base / CI workflow python-version / 本地 conda 环境 (`omni_desk` 环境) 全部为 3.10,requirements 锁文件由 pip-tools 7.5+ 在 3.10 重新生成
+8. **Python 3.11 统一**: Dockerfile base / CI workflow python-version / 本地 conda 环境 (`OmniDesk-py311` 环境) 全部为 3.11,requirements 锁文件由 pip-tools 7.7+ 在 3.11 重新生成
 9. **MINERU_API_KEY 可选**: `production.py` 不会因缺 KEY 启动失败(文档解析功能优雅降级);仅当 KEY 被设为占位符 `YOUR_MINERU_API_KEY` 才报错
 10. **USE_HTTPS=false 默认**: 纯 HTTP 内网部署下 `*_COOKIE_SECURE` 关闭,否则登录立即丢失会话;启用 HTTPS 时设 `USE_HTTPS=true` 并配置 nginx `X-Forwarded-Proto` 转发
 11. **Dockerfile 路径**: 后端 `deployment/docker/omni_desk_backend/Dockerfile`,前端 `omni_desk_frontend/Dockerfile`(多阶段:development / builder / production)
