@@ -62,7 +62,7 @@ Uses Vite 5.4 (the CRA-to-Vite migration is complete; `package.json` proxy field
 
 ## Key Tech Stack
 
-- **Backend**: Django 4.2, DRF, PostgreSQL, Redis (Celery), CORS headers, JWT (simplejwt)
+- **Backend**: Django 5.2, DRF, PostgreSQL, Redis (Celery), CORS headers, JWT (simplejwt)
 - **Frontend**: React 18.3 + Vite 5.4, React Router v6.4, TanStack Query v5, Ant Design 5, axios
 - **Auth**: JWT stored in localStorage
 

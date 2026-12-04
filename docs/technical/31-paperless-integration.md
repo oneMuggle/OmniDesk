@@ -41,7 +41,7 @@ OmniDesk 通过新增 `paperless_proxy` Django app 和 `search_federation` Djang
 └────────────────────────────┬────────────────────────────────────┘
                              │ JWT (axios)
 ┌────────────────────────────▼────────────────────────────────────┐
-│                   OmniDesk 后端 (Django 4.2 + DRF)               │
+│                   OmniDesk 后端 (Django 5.2 + DRF)               │
 │  ┌──────────────────────────────────────────────────────────┐   │
 │  │  paperless_proxy app                                      │   │
 │  │  模型: DocumentBinding / OutboxItem / UserPaperlessBinding │   │

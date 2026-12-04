@@ -78,7 +78,7 @@
 ### P1-4 Django 4.2 已停止维护
 
 - PR #494 说明生产依赖锁里保留了"Django 4.2 EOL 的 7 项风险忽略"（Django 4.2 LTS 的支持已于 2026 年 4 月结束）。
-- **建议**：立项升级到 Django 5.2 LTS（支持 Python 3.10，DRF 3.17 也兼容），先在分支上跑全量测试，按"主版本升级需要人工迁移方案"的规则处理。
+- ~~**建议**：立项升级到 Django 5.2 LTS（支持 Python 3.10，DRF 3.17 也兼容），先在分支上跑全量测试，按"主版本升级需要人工迁移方案"的规则处理。~~ **已于 2026-12 完成**：按 `docs/superpowers/specs/2026-12-04-python311-django52-migration-design.md` 分两阶段迁移到 Python 3.11 + Django 5.2 LTS + DRF 3.18，pip-audit 忽略列表清零。
 
 ### P2 可以顺手修的问题
 
