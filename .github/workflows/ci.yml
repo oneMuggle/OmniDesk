@@ -115,15 +115,6 @@ jobs:
   security:
     runs-on: ubuntu-latest
     timeout-minutes: 10
-    # 接受风险的 CVE(修复版需 Django ≥5.2):
-    # - Django 4.2(2026-04 EOL):8 个无 4.2 补丁
-    # - DRF 3.17.2:3 个(修复版 3.18.2 需 Django ≥5.2)
-    # 升级跟踪:Phase 2 Django 5.2 迁移将清除
-    env:
-      PIP_AUDIT_IGNORES: >-
-        PYSEC-2026-198 PYSEC-2026-199 PYSEC-2026-201 PYSEC-2026-2090
-        PYSEC-2026-2091 PYSEC-2026-2092 PYSEC-2026-3717 PYSEC-2026-4035
-        CVE-2026-114136 CVE-2026-114137 CVE-2026-114138
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
@@ -135,17 +126,10 @@ jobs:
       - name: Bandit scan (Python code static analysis)
         run: bandit -r omni_desk_backend/ -ll --skip B101
       - name: pip-audit (Python dependency vulnerability scan)
-        run: |
-          FLAGS=()
-          for v in $PIP_AUDIT_IGNORES; do FLAGS+=(--ignore-vuln "$v"); done
-          pip-audit -r omni_desk_backend/requirements-prod.txt --strict "${FLAGS[@]}"
+        run: pip-audit -r omni_desk_backend/requirements-prod.txt --strict
       - name: pip-audit advisory (high+ non-blocking)
         continue-on-error: true
-        run: |
-          echo "ℹ️ Advisory-only scan for high+ severity (not blocking)"
-          FLAGS=()
-          for v in $PIP_AUDIT_IGNORES; do FLAGS+=(--ignore-vuln "$v"); done
-          pip-audit -r omni_desk_backend/requirements-prod.txt "${FLAGS[@]}" || echo "⚠️ High+ vulnerabilities present (see output above); tracked separately"
+        run: pip-audit -r omni_desk_backend/requirements-prod.txt || echo "⚠️ High+ vulnerabilities present (see output above); tracked separately"
 
   # ─── Frontend ───
   lint-frontend:
