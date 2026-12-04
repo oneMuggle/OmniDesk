@@ -6,8 +6,8 @@ gunicorn>=23.0.0
 # Authentication
 djangorestframework-simplejwt==5.5.1
 
-# JWT (transitive of simplejwt; pinned to avoid PYSEC-2026-175/177/178/179)
-PyJWT==2.13.0
+# JWT (transitive of simplejwt; 下限 2.15.1 以修复 PYSEC-2026-4140..4183 / GHSA-pxh4-856f-4h89)
+PyJWT>=2.15.1
 
 # Cryptography (transitive of pdfminer-six; bumped to avoid CVE-2026-69247)
 cryptography>=50.0.0
