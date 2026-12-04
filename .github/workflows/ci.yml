@@ -115,6 +115,8 @@ jobs:
   security:
     runs-on: ubuntu-latest
     timeout-minutes: 10
+    # pip-audit 忽略列表已清零(Phase 2 迁移完成:Python 3.11 + Django 5.2 + DRF 3.18)
+    # 若未来发现新 CVE 需临时忽略,在此处添加 PIP_AUDIT_IGNORES env 块
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
