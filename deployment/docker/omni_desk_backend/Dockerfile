@@ -1,7 +1,7 @@
 # =====================================================================
 # Base Stage
 # =====================================================================
-FROM python:3.10-slim-bookworm AS base
+FROM python:3.11-slim-bookworm AS base
 
 # Set environment variables
 ENV PYTHONDONTWRITEBYTECODE 1
@@ -9,7 +9,7 @@ ENV PYTHONUNBUFFERED 1
 ENV PIP_NO_CACHE_DIR=off
 ENV PIP_DISABLE_PIP_VERSION_CHECK=on
 
-# Install runtime library for psycopg2, libmagic for python-magic,
+# Install runtime library for psycopg3, libmagic for python-magic,
 # and postgresql-client for pg_dump (needed by manage.py backup_db)
 RUN apt-get update && \
     apt-get install -y --no-install-recommends libpq5 libmagic1 postgresql-client && \
